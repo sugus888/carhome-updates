@@ -75,16 +75,25 @@ class TripTest {
         assertFalse(day("2026-12-28T11:10:00Z"))
     }
 
+    @Test fun gaugeColours() {
+        for (night in listOf(true, false)) {
+            val (blue, green, orange, red) = listOf(0f, 70f, 110f, 140f).map { speedColor(it, night) }
+            assertEquals(4, setOf(blue, green, orange, red).size)
+            assertEquals(listOf(blue, green, green, orange, orange, red), listOf(49f, 50f, 90f, 100f, 119f, 120f).map { speedColor(it, night) })
+        }
+    }
+
     @Test fun paceSteps() {
         assertEquals(Pace.OK, pace(200.0, null))
         assertEquals(listOf(Pace.OK, Pace.NEAR, Pace.NEAR, Pace.AT, Pace.AT, Pace.OVER), listOf(79.9, 80.0, 89.9, 90.0, 92.9, 93.0).map { pace(it, 90) })
     }
 
-    @Test fun cameraWarningGrowsWithSpeed() {
-        assertEquals("slow traffic", 250.0, cameraWarnM(20.0), 0.1)
-        assertEquals(500.0, cameraWarnM(90.0), 0.1)
-        assertEquals(666.7, cameraWarnM(120.0), 0.1)
-        assertEquals("never too far", 1000.0, cameraWarnM(200.0), 0.1)
+    @Test fun cameraWarningHasThreeStages() {
+        assertEquals(
+            listOf(null, CameraStage.FAR, CameraStage.FAR, CameraStage.NEAR, CameraStage.NEAR, CameraStage.CLOSE, CameraStage.CLOSE),
+            listOf(5001.0, 5000.0, 3001.0, 3000.0, 1001.0, 1000.0, 0.0).map { cameraStage(it) },
+        )
+        assertEquals(listOf("5 กิโลเมตร", "4.8 กิโลเมตร", "1 กิโลเมตร", "950 เมตร"), listOf(4990.0, 4800.0, 990.0, 940.0).map { spokenDistance(it) })
     }
 
     @Test fun fuelGauge() {

@@ -44,11 +44,6 @@ class HomeTest {
         assertEquals("after many turns", 20f, shortTurn(-730f, 10f), 0.001f)
     }
 
-    @Test fun headingSitsAtTheNose() {
-        assertEquals(56f, ringAngle(90f, 90f, 56f), 0.001f)
-        assertEquals("north is left of a car going east", 326f, ringAngle(0f, 90f, 56f), 0.001f)
-    }
-
     @Test fun shortStopIsStillDriving() {
         val stopped = Drive(gps = true, stillMs = 9_000)
         assertTrue(isDriving(false, Drive(gps = true, speedKmh = 12.0)))
@@ -59,18 +54,21 @@ class HomeTest {
         assertFalse(isDriving(true, Drive(gps = false)))
     }
 
-    @Test fun carTurnsAllTheWayRound() {
-        assertEquals(8, carFrame(40f))
-        assertEquals("just before a full turn is the first picture again", 0, carFrame(358f))
-        assertEquals(70, carFrame(-10f))
-        assertEquals((0..71).toList(), (0..71).map { carFrame(it * 5f) })
-    }
-
     @Test fun releaseNeedsVersionSizeAndSum() {
         val sum = "0a".repeat(32)
         assertEquals(Release(135, 9000, sum), parseRelease("""{"version": 135, "size": 9000, "sha256": "$sum"}"""))
         assertNull(parseRelease("""{"version": 135, "size": 9000, "sha256": "0a"}"""))
         assertNull(parseRelease("""{"version": 135, "size": 0, "sha256": "$sum"}"""))
         assertNull("a sign-in page of some Wi-Fi", parseRelease("<html>"))
+    }
+
+    @Test fun carRacesFromLeftToRight() {
+        val way = (0..2050 step 50).map { raceAt(it.toFloat()) }
+        assertTrue("never backwards", way.zipWithNext().all { (a, b) -> b > a })
+        // On the screen the middle of the car is at 1.9 * way - 0.45 widths, and the car is 0.62 wide
+        assertTrue("comes in from outside", way.first() * 1.9f - 0.45f < -0.31f)
+        assertTrue("leaves the screen", way.last() * 1.9f - 0.45f > 1.31f)
+        assertEquals("no fire before the car is there", 0f, fire(300f), 0f)
+        assertEquals("full fire as it leaves", 1f, fire(1500f), 0f)
     }
 }

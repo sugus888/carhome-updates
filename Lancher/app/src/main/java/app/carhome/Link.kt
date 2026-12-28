@@ -35,6 +35,13 @@ object Phone {
     val turn = MutableStateFlow<Turn?>(null)
 }
 
+/** For the voice, which reads "กม." letter by letter. */
+fun spokenDistance(metres: Double): String {
+    val m = (metres / 50).roundToInt() * 50
+    if (m < 1000) return "$m เมตร"
+    return "%.1f".format(java.util.Locale.ROOT, m / 1000.0).removeSuffix(".0") + " กิโลเมตร"
+}
+
 fun distance(m: Int) = when {
     m < 50 -> "ข้างหน้านี้"
     m < 1000 -> "${(m / 50.0).roundToInt() * 50} ม."

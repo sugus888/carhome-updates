@@ -14,6 +14,8 @@ android {
         java.srcDir("$shared/java")
         res.srcDir("$shared/res")
         assets.srcDir("$shared/assets")
+        // Pictures for one's own box only, kept outside the source: -PprivateAssets=<folder>
+        providers.gradleProperty("privateAssets").orNull?.let { assets.srcDir(it) }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

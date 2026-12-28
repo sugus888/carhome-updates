@@ -50,6 +50,8 @@ object Launch {
             Toast.makeText(c, "ไม่พบแอปนี้ในเครื่อง", Toast.LENGTH_LONG).show()
             return false
         }
+        // Android brings an app last used beside the map back in that small window, and lets nobody but the user grow it
+        if (Beside.used(pkg)) Toast.makeText(c, "ถ้าขึ้นเป็นหน้าต่างเล็ก กด ▢ ที่ขอบบนของหน้าต่างเพื่อเต็มจอ", Toast.LENGTH_LONG).show()
         return start(c, intent, "เปิดแอปไม่ได้")
     }
 

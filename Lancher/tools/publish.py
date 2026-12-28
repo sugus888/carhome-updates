@@ -6,7 +6,7 @@
 The repository is public: the app is under the AGPL, so its source goes up with each version. The folder design/ stays here.
 The number in version.txt goes up by one with every build made here.
 """
-import hashlib, json, os, re, shutil, subprocess, sys
+import hashlib, json, os, re, shutil, subprocess, sys, zipfile
 from pathlib import Path
 
 REPO = "sugus888/carhome-updates"
@@ -73,6 +73,9 @@ def main():
         subprocess.run([str(gradle), "-p", ".", ":app:assembleGithubDebug", "--console=plain", "-q"], cwd=ROOT / "OpenHeadunit", check=True)
         badging = subprocess.run([tool("aapt2"), "dump", "badging", str(APK)], capture_output=True, encoding="utf-8", check=True).stdout
         assert f"name='app.carhome' versionCode='{version}'" in badging, badging[:200]
+        # Pictures of others, for one's own box only
+        with zipfile.ZipFile(APK) as z:
+            assert not [n for n in z.namelist() if n.startswith("assets/provinces/")], "Built with private pictures"
         # Android refuses an update with another key, and the only cure is to remove the app and its trips
         dist = ROOT / "dist"
         dist.mkdir(exist_ok=True)

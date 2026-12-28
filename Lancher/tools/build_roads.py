@@ -11,7 +11,8 @@ Data (c) OpenStreetMap contributors, ODbL.
 
 roads.bin, little endian: int cellCount, then per cell int key and int firstSegment, then an int with
 the segment count, then 10-byte segments sorted by cell: 4 shorts x1 y1 x2 y2 in 1e-5 degrees from the
-cell centre, a byte with the limit in km/h (0 unknown) and a flag byte (1 one-way, 2 estimated, 4 cameras along the whole road).
+cell centre, a byte with the limit in km/h (0 unknown) and a flag byte (1 one-way, 2 estimated, 4 cameras along the whole road;
+the lanes in one direction times 8, 0 unknown).
 """
 import collections, csv, json, math, os, re, struct, sys
 import osmium
@@ -82,6 +83,15 @@ def limit_of(text):
     m = re.match(r'\d+', text or '')
     v = int(m[0]) if m else 0
     return v if v % 5 == 0 and 20 <= v <= 120 and 'mph' not in text else 0
+
+
+def lanes_of(tags, one_way):
+    """Lanes for one direction, 1 to 7; 0 when the map does not say."""
+    both = '' if one_way else tags.get('lanes:forward') or tags.get('lanes:backward') or ''
+    m = re.fullmatch(r'\d+', both or tags.get('lanes') or '')
+    n = int(m[0]) if m else 0
+    # An odd lane in the middle is taken to be for this side
+    return min(7, n if one_way or both else (n + 1) // 2)
 
 
 def simplify(p, tol=4):
@@ -193,6 +203,7 @@ def main(pbf, bkk, accidents, out):
             pts.reverse()
         if way in ('yes', '1', '-1', 'true') or kind == 'motorway' or o.tags.get('junction') == 'roundabout':
             flags |= 1
+        flags |= lanes_of(o.tags, flags & 1) << 3
         pts = simplify(pts)
         for ref in refs:
             if ref in routes:

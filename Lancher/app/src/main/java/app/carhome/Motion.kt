@@ -14,14 +14,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.imageResource
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * GPS speaks once a second. A spring keeps its own speed when the target moves, so hands and numbers
@@ -59,7 +71,7 @@ fun AccelStrip(drive: Drive, tone: Color, modifier: Modifier) {
     Canvas(modifier) { accelBar(at.value, Offset.Zero, size, track, tone, ink) }
 }
 
-fun androidx.compose.ui.graphics.drawscope.DrawScope.accelBar(at: Float, from: Offset, box: Size, track: Color, tone: Color, ink: Color) {
+fun DrawScope.accelBar(at: Float, from: Offset, box: Size, track: Color, tone: Color, ink: Color) {
     val round = CornerRadius(box.height / 2)
     val middle = from.x + box.width / 2
     drawRoundRect(track, from, box, round)
@@ -68,18 +80,33 @@ fun androidx.compose.ui.graphics.drawscope.DrawScope.accelBar(at: Float, from: O
     drawLine(ink, Offset(middle, from.y - box.height * 0.35f), Offset(middle, from.y + box.height * 1.35f), box.height * 0.28f, StrokeCap.Round)
 }
 
-/** The show when the car is switched on: the lights come up on the dark car, then the hands sweep the dials. */
+/** The show when the car is switched on: it races past with fire from the exhaust, then the hands sweep the dials. */
 object Intro {
-    private const val LENGTH_MS = 4200
+    private const val LENGTH_MS = 4600
     private const val AWAY_MS = 10 * 60_000L
 
     /** From 0 to 1; at 1 it is over. */
     private var at by mutableFloatStateOf(0f)
     private var awaySince = 0L
 
-    val playing get() = at < 1f
+    /** Only while the first page draws it: the strip beside the map must never wait for a show that nobody runs. */
+    private var showing by mutableStateOf(false)
 
-    fun leave() { awaySince = SystemClock.elapsedRealtime() }
+    val over get() = at >= 1f
+    val playing get() = showing && !over
+
+    fun show() { showing = true }
+
+    /** Also when the phone's map cuts it short. */
+    fun end() {
+        showing = false
+        at = 1f
+    }
+
+    fun leave() {
+        awaySince = SystemClock.elapsedRealtime()
+        end()
+    }
 
     /** A box that slept with the ignition off never starts the app again, so a long absence counts as a start. */
     fun arrive() { if (awaySince > 0 && SystemClock.elapsedRealtime() - awaySince > AWAY_MS) at = 0f }
@@ -95,12 +122,15 @@ object Intro {
         }
     }
 
+    /** Milliseconds since the start. */
+    val ms get() = at * LENGTH_MS
+
     /** 0 before [from], 1 after [to], easing in between. */
     fun ramp(from: Float, to: Float): Float = ((at - from) / (to - from)).coerceIn(0f, 1f).let { it * it * (3 - 2 * it) }
 
     /** Up to the end of the dial and down to the real speed. */
     fun speed(real: Float): Float = when {
-        at >= 1f -> real
+        !playing -> real
         at < 0.68f -> 170 * ramp(0.42f, 0.66f)
         else -> 170 + (real - 170) * ramp(0.68f, 0.95f)
     }
@@ -109,27 +139,126 @@ object Intro {
 /** Everything of [Intro] that lies over the first page. A touch ends it. */
 @Composable
 fun BoxScope.IntroCover() {
-    if (!Intro.playing) return
+    if (Intro.over) return
+    DisposableEffect(Unit) {
+        Intro.show()
+        onDispose { Intro.end() }
+    }
     LaunchedEffect(Unit) { Intro.play() }
     Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, null) { Intro.skip() }) {
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1 - Intro.ramp(0.3f, 0.5f) }.background(Color.Black)) {
-            // Once the page is behind it, this car lies exactly on the one below
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = Intro.ramp(0.08f, 0.3f) }) { CarBehind(glow = 0.9f) }
-            Canvas(Modifier.fillMaxSize()) {
-                tailLights(Intro.ramp(0.01f, 0.07f) * (if (Intro.ramp(0.07f, 0.09f) in 0.01f..0.99f) 0.3f else 1f))
-                // A thin light that opens from the middle, like the light bar of the car
-                val open = Intro.ramp(0.1f, 0.34f)
-                val y = size.height * 0.2f + 58 * density
-                val half = size.width * 0.32f * open
-                if (open > 0) drawLine(
-                    Brush.horizontalGradient(listOf(Color.Transparent, Color.White, Color.Transparent), center.x - half, center.x + half),
-                    Offset(center.x - half, y), Offset(center.x + half, y), 2 * density,
-                )
-            }
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1 - Intro.ramp(0.42f, 0.54f) }.background(Color.Black)) {
             Column(
-                Modifier.align(Alignment.TopCenter).fillMaxHeight(0.2f).graphicsLayer { alpha = Intro.ramp(0.12f, 0.28f) },
+                Modifier.align(Alignment.TopCenter).fillMaxHeight(0.24f).graphicsLayer { alpha = Intro.ramp(0.12f, 0.24f) - Intro.ramp(0.38f, 0.44f) },
                 Arrangement.Bottom, Alignment.CenterHorizontally,
             ) { CompositionLocalProvider(LocalPalette provides colors.copy(ink = Color.White)) { Wide("CITY  TURBO  RS", 44) } }
+            val side = ImageBitmap.imageResource(R.drawable.car_side)
+            val fire = ImageBitmap.imageResource(R.drawable.flame)
+            Canvas(Modifier.fillMaxSize()) { race(side, fire, Intro.ms) }
         }
+    }
+}
+
+// Places in the picture car_side, in its own pixels
+private const val SIDE_WIDE = 900f
+private const val SIDE_GROUND = 346f
+private val Wheels = listOf(Offset(149f, 281f), Offset(726f, 281f))
+private const val RIM_WIDE = 60f
+private const val RIM_HIGH = 54.5f
+private val Exhaust = Offset(34f, 284f)
+private val TailLamp = Offset(30f, 152f)
+
+private const val RACE_MS = 2050f
+
+/** Where the middle of the car is, 0 at the left edge and 1 at the right: in fast, a moment in the middle, and away. */
+fun raceAt(ms: Float): Float {
+    val t = (ms / RACE_MS).coerceIn(0f, 1f) * 2 - 1
+    return 0.5f + 0.16f * t + 0.84f * t * t * t
+}
+
+/** How hard the exhaust burns, 0 to 1: two bangs on the way in, then full fire as it leaves. */
+fun fire(ms: Float): Float {
+    fun bang(at: Float, length: Float) = if (ms < at) 0f else (1 - (ms - at) / length).coerceIn(0f, 1f)
+    return maxOf(bang(420f, 260f), bang(760f, 240f) * 0.8f, ((ms - 1080) / 160).coerceIn(0f, 1f))
+}
+
+private fun DrawScope.race(car: ImageBitmap, fire: ImageBitmap, ms: Float) {
+    val zoom = size.width * 0.62f / SIDE_WIDE
+    val ground = size.height * 0.74f
+    val x = size.width * (raceAt(ms) * 1.9f - 0.45f)
+    val left = x - SIDE_WIDE / 2 * zoom
+    val pace = (raceAt(ms + 8) - raceAt(ms - 8)) / 16 * RACE_MS
+    fun spot(p: Offset) = Offset(left + p.x * zoom, ground + (p.y - SIDE_GROUND) * zoom)
+    fun glow(color: Color, at: Offset, wide: Float, high: Float) = withTransform({ scale(1f, high / wide, at) }) {
+        drawCircle(Brush.radialGradient(listOf(color, color.copy(alpha = 0f)), at, wide), wide, at)
+    }
+    val burn = fire(ms) * (0.82f + 0.18f * sin(ms * 0.11f))
+
+    // A black car shows only against light, so some comes along behind it
+    glow(Color(0xFF5B6B86).copy(alpha = 0.75f), spot(Offset(450f, 150f)), 760 * zoom, 300 * zoom)
+    drawRect(Brush.verticalGradient(listOf(Color(0xFF23272F), Color.Black), ground, size.height), Offset(0f, ground), Size(size.width, size.height - ground))
+    // The faster, the longer the streaks beside the road
+    for (n in 0 until 14) {
+        val length = (60 + 37 * (n * 5 % 7)) * density * (0.4f + pace)
+        val span = size.width + length
+        val from = size.width - (ms * (1.5f + n % 4 * 0.5f) * density + n * 211 * density).mod(span)
+        val y = if (n % 2 == 0) ground + (34 + n * 9) * density else ground - (330 + n * 9) * density
+        drawLine(Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.28f * (ms / 300).coerceAtMost(1f)), Color.Transparent), from, from + length), Offset(from, y), Offset(from + length, y), 2 * density)
+    }
+
+    val lamp = spot(TailLamp)
+    val trail = 620 * zoom * (0.25f + pace.coerceAtMost(2f))
+    drawLine(Brush.horizontalGradient(listOf(Color.Transparent, Color(0xFFFF2A1E)), lamp.x - trail, lamp.x), Offset(lamp.x - trail, lamp.y), lamp, 9 * zoom)
+    if (burn > 0) glow(NitroLight.copy(alpha = 0.45f * burn), spot(Offset(-60f, SIDE_GROUND)), 420 * zoom, 60 * zoom)
+    glow(Color(0xFFFF2A1E).copy(alpha = 0.45f), spot(Offset(430f, SIDE_GROUND + 4)), 470 * zoom, 34 * zoom)
+
+    // Behind the car, for the pipe sits under the bumper; the light it throws falls on everything around
+    if (burn > 0.04f) glow(NitroLight.copy(alpha = 0.34f * burn), spot(Offset(-110f, Exhaust.y)), 330 * zoom, 190 * zoom)
+    flame(fire, spot(Exhaust), 180f, 1.5f * zoom, 0.95f * zoom, burn, ms)
+
+    withTransform({ translate(left, ground - SIDE_GROUND * zoom); scale(zoom, zoom, Offset.Zero) }) {
+        // Copies behind it smear the car as a camera would
+        for (n in 3 downTo 1) drawImage(car, Offset(-n * 16 * pace, 0f), alpha = 0.16f)
+        drawImage(car)
+        // As far as the car went, that far the wheels rolled
+        val turned = Math.toDegrees((x / zoom / 66f).toDouble()).toFloat()
+        for (hub in Wheels) {
+            val rim = Path().apply { addOval(Rect(hub.x - RIM_WIDE, hub.y - RIM_HIGH, hub.x + RIM_WIDE, hub.y + RIM_HIGH)) }
+            clipPath(rim) {
+                for (n in 0..2) withTransform({
+                    scale(1f, RIM_HIGH / RIM_WIDE, hub)
+                    rotate(turned - n * 9f, hub)
+                    scale(1f, RIM_WIDE / RIM_HIGH, hub)
+                }) { drawImage(car, alpha = 1f / (n + 1)) }
+            }
+        }
+    }
+}
+
+/** What the flame throws on the road and the car. */
+val NitroLight = Color(0xFF5B6CFF)
+
+private const val FLAME_WIDE = 384
+private const val FLAME_HIGH = 160
+private const val FLAMES = 24
+private const val FLAMES_IN_ROW = 4
+
+/**
+ * Fire that leaves a pipe at [pipe], from the picture that tools/flame.py simulated. [turn] is its direction, 0 to the right
+ * and 90 down; [long] and [wide] stretch it, 1 being one unit of the canvas for each pixel of the picture.
+ */
+fun DrawScope.flame(sheet: ImageBitmap, pipe: Offset, turn: Float, long: Float, wide: Float, burn: Float, ms: Float) {
+    if (burn < 0.04f) return
+    val frame = (ms / 33).toInt().mod(FLAMES)
+    withTransform({
+        rotate(turn, pipe)
+        translate(pipe.x, pipe.y)
+        // Little gas makes a short flame first and a thin one second
+        scale(long * (0.25f + 0.75f * burn), wide * (0.55f + 0.45f * burn), Offset.Zero)
+        translate(-3f, -FLAME_HIGH / 2f)
+    }) {
+        drawImage(
+            sheet, IntOffset(frame % FLAMES_IN_ROW * FLAME_WIDE, frame / FLAMES_IN_ROW * FLAME_HIGH), IntSize(FLAME_WIDE, FLAME_HIGH),
+            IntOffset.Zero, IntSize(FLAME_WIDE, FLAME_HIGH), alpha = (burn * 4).coerceAtMost(1f),
+        )
     }
 }

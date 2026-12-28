@@ -14,6 +14,7 @@ import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -34,14 +35,17 @@ fun LookSheet(settings: () -> Unit, close: () -> Unit) = Column(
     Swatches("สีไฟใต้ท้องรถ", Paint.entries, config.glow) { v -> Car.edit { it.copy(glow = v) } }
     T("ฉากหลัง", 21, color = colors.sub)
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Backdrop.entries.forEach { b ->
+        val pictures by ProvinceArt.ready.collectAsState()
+        Backdrop.entries.filter { it != Backdrop.PROVINCE || pictures }.forEach { b ->
             val shape = RoundedCornerShape(18.dp)
             Box(
                 Modifier.weight(1f).widthIn(max = 360.dp).height(150.dp).clip(shape)
                     .border(if (b == config.backdrop) 4.dp else 1.dp, if (b == config.backdrop) colors.accent else colors.track, shape)
                     .clickable { Car.edit { it.copy(backdrop = b) } },
             ) {
-                Image(painterResource(if (dark) b.night else b.day), null, Modifier.fillMaxSize(), BiasAlignment(0f, -0.45f), ContentScale.Crop)
+                val province = if (b == Backdrop.PROVINCE) provincePicture() else null
+                if (province != null) Image(province.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                else Image(painterResource(if (dark) b.night else b.day), null, Modifier.fillMaxSize(), BiasAlignment(0f, -0.45f), ContentScale.Crop)
                 T(b.label, 21, Modifier.align(Alignment.BottomStart).padding(16.dp, 10.dp), weight = 600)
             }
         }

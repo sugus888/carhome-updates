@@ -15,10 +15,10 @@ fun pace(speedKmh: Double, limitKmh: Int?): Pace = when {
     else -> Pace.OVER
 }
 
-private const val CAMERA_WARN_S = 20
+/** How close a camera or checkpoint ahead is; each step is more urgent on the screen. */
+enum class CameraStage(val withinM: Double) { CLOSE(1000.0), NEAR(3000.0), FAR(5000.0) }
 
-/** How far ahead, in metres, to start warning about a speed camera: 20 seconds of driving, within sensible bounds. */
-fun cameraWarnM(speedKmh: Double): Double = (speedKmh / 3.6 * CAMERA_WARN_S).coerceIn(250.0, 1000.0)
+fun cameraStage(metres: Double): CameraStage? = CameraStage.entries.find { metres <= it.withinM }
 
 /** True while the sun is above the horizon at the given place. */
 fun isDaylight(lat: Double, lon: Double, utcMs: Long): Boolean {

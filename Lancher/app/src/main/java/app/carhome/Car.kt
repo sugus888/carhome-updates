@@ -28,12 +28,28 @@ enum class Paint(val day: Long, val night: Long) {
 enum class Backdrop(val label: String, val day: Int, val night: Int) {
     CITY("เมือง", R.drawable.city_day, R.drawable.city_night),
     MOUNTAIN("ภูเขา", R.drawable.home_day, R.drawable.home_night),
+
+    /** The province the car is in; the city where there is no picture. Offered only on a box that has them. */
+    PROVINCE("จังหวัดที่อยู่", R.drawable.city_day, R.drawable.city_night),
 }
 
 /** What is shown beside the panel. */
 enum class Side { MAP, VIDEO, TRAFFIC }
 
-enum class Slot(val title: String) { MAP("เลือกแอปนำทาง"), PHONE_LINK("เลือกแอป Android Auto / CarPlay") }
+enum class Slot(val title: String) { MAP("เลือกแอปนำทาง"), PHONE_LINK("เลือกแอป Android Auto / CarPlay"), FAVOURITE("เลือกแอปโปรด"),
+    KEY1("เลือกแอปสำหรับปุ่มที่ 1"), KEY2("เลือกแอปสำหรับปุ่มที่ 2"), KEY3("เลือกแอปสำหรับปุ่มที่ 3"), KEY4("เลือกแอปสำหรับปุ่มที่ 4");
+
+    /** Which key at the bottom of the first page this is for; negative for the others. */
+    val key get() = ordinal - KEY1.ordinal
+}
+
+/** What a key at the bottom of the first page can do besides opening an app. */
+enum class HomeKey(val title: String, val icon: Int, val color: Long) {
+    PHONE("โทรศัพท์", R.drawable.ic_phone_solid, 0xFF2A9F4E),
+    ASSISTANT("ผู้ช่วย", R.drawable.ic_microphone, 0xFF3A4A8C),
+    GAUGE("เกจ", R.drawable.ic_gauge, 0xFF8A5A1F),
+    CAR("ข้อมูลรถ", R.drawable.ic_car, 0xFF37434A),
+}
 
 data class Config(
     val mapPkg: String = "com.google.android.apps.maps",
@@ -52,6 +68,13 @@ data class Config(
     /** Google's live traffic instead of the offline map on the first page. */
     val traffic: Boolean = false,
     val cameraVoice: Boolean = true,
+    /** Width of the strip beside the map, on a screen 720 units high. */
+    val panel: Int = PANEL_WIDTH,
+    val plate: Plate = Plate(),
+    /** Apps under the strip, by package name. */
+    val favourites: List<String> = emptyList(),
+    /** The keys at the bottom of the first page: a [HomeKey] by name, or the package of an app. */
+    val keys: List<String> = HomeKey.entries.map { it.name },
 )
 
 data class Totals(
@@ -76,8 +99,8 @@ data class Drive(
     val roadLimit: Limit? = null,
     /** What the map says, also where the user knows better. */
     val mapLimit: Int? = null,
+    val lanes: Lanes? = null,
     /** Straight distance to the closest known camera, so that it shows when the warnings have nothing to warn of. */
-    val nearestCameraM: Double? = null,
     val camera: CameraAhead? = null,
 )
 
@@ -103,8 +126,10 @@ object Car {
 
     fun init(context: Context) {
         prefs = context.getSharedPreferences("car", Context.MODE_PRIVATE)
+        Sound.init(context)
         config.value = readConfig()
         totals.value = readTotals()
+        ProvinceArt.init(context)
         signs = prefs.getStringSet("signs", emptySet())!!.mapNotNull { Sign.parse(it) }
     }
 
@@ -117,7 +142,9 @@ object Car {
             .putString("theme", c.theme.name)
             .putBoolean("mapFirst", c.openMapAtStart).putBoolean("mapMoving", c.mapWhenMoving)
             .putString("accent", c.accent.name).putString("glow", c.glow.name).putString("backdrop", c.backdrop.name)
-            .putBoolean("traffic", c.traffic).putBoolean("camVoice", c.cameraVoice)
+            .putBoolean("traffic", c.traffic).putBoolean("camVoice", c.cameraVoice).putInt("panel", c.panel)
+            .putString("plate", c.plate.number).putString("province", c.plate.province)
+            .putString("favourites", c.favourites.joinToString(",")).putString("keys", c.keys.joinToString(","))
             .apply()
     }
 
@@ -125,6 +152,8 @@ object Car {
         when (slot) {
             Slot.MAP -> it.copy(mapPkg = pkg)
             Slot.PHONE_LINK -> it.copy(linkPkg = pkg)
+            Slot.FAVOURITE -> it.copy(favourites = (it.favourites + pkg).distinct().take(MAX_FAVOURITES))
+            else -> it.copy(keys = it.keys.toMutableList().also { k -> k[slot.key] = pkg })
         }
     }
 
@@ -232,7 +261,10 @@ object Car {
             Paint.entries.find { it.name == prefs.getString("accent", "") } ?: d.accent,
             Paint.entries.find { it.name == prefs.getString("glow", "") } ?: d.glow,
             Backdrop.entries.find { it.name == prefs.getString("backdrop", "") } ?: d.backdrop,
-            prefs.getBoolean("traffic", d.traffic), prefs.getBoolean("camVoice", d.cameraVoice),
+            prefs.getBoolean("traffic", d.traffic), prefs.getBoolean("camVoice", d.cameraVoice), prefs.getInt("panel", d.panel),
+            Plate(prefs.getString("plate", "")!!, prefs.getString("province", "")!!),
+            prefs.getString("favourites", "")!!.split(",").filter { it.isNotEmpty() },
+            prefs.getString("keys", "")!!.split(",").takeIf { it.size == d.keys.size } ?: d.keys,
         )
     }
 

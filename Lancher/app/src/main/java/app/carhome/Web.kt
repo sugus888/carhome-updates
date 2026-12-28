@@ -19,9 +19,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.doOnLayout
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.delay
 
 /**
@@ -161,15 +167,71 @@ fun TrafficMap(web: WebPages, drive: Drive, modifier: Modifier) {
     }
 }
 
+/** ASK: opened while the car was moving. PARKED: opened while it stood. PASSENGER: someone other than the driver watches. */
+private enum class Watching { ASK, PARKED, PASSENGER }
+
+/**
+ * Whether the video has to wait for an answer. A video opened at a standstill gives way to the map once the car drives;
+ * one opened on the move asks first, because jumping back at once looked as if the key did nothing.
+ */
+@Composable
+private fun videoWaits(side: Side): Pair<Boolean, () -> Unit> {
+    val c = LocalContext.current
+    val moving = Car.drive.collectAsState().value.let { it.gps && it.speedKmh > 10 }
+    val guard = Car.config.collectAsState().value.mapWhenMoving && side == Side.VIDEO
+    val now by rememberUpdatedState(moving)
+    var state by remember(side) { mutableStateOf(if (moving) Watching.ASK else Watching.PARKED) }
+    var seen by remember { mutableStateOf(true) }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { seen = false }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        // Behind the phone's map this page lives on; coming back to it is a new choice
+        if (!seen) state = if (now) Watching.ASK else Watching.PARKED
+        seen = true
+    }
+    LaunchedEffect(moving, guard, seen) {
+        if (!guard || !seen) return@LaunchedEffect
+        if (moving && state == Watching.PARKED) Launch.page(c, Page.MAP)
+        if (!moving && state == Watching.ASK) state = Watching.PARKED
+    }
+    return (guard && state == Watching.ASK) to { state = Watching.PASSENGER }
+}
+
+@Composable
+private fun PassengerQuestion(modifier: Modifier, open: () -> Unit) = Column(
+    modifier.background(colors.bg).padding(40.dp), Arrangement.spacedBy(20.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
+) {
+    val c = LocalContext.current
+    Icon(R.drawable.ic_youtube_solid, 90, Color(0xFFFF0000))
+    T("รถกำลังวิ่งอยู่", 38, weight = 700)
+    T("เปิด YouTube ให้ผู้โดยสารดูไหม", 26, color = colors.sub)
+    Box(Modifier.fillMaxWidth().height(90.dp).tile(colors.accent, onClick = open), Alignment.Center) { T("เปิดให้ผู้โดยสาร", 27, color = colors.onAccent, weight = 600) }
+    Box(Modifier.fillMaxWidth().height(90.dp).tile(colors.card) { Launch.page(c, Page.MAP) }, Alignment.Center) { T("กลับแผนที่", 27, weight = 600) }
+}
+
 /** The map or video with the control strip, both on one page of this app. */
 @Composable
-fun BesidePage(web: WebPages, side: Side) = Row(Modifier.fillMaxSize()) {
-    Box(Modifier.width(560.dp).fillMaxHeight()) { Panel(side) }
-    androidx.compose.runtime.key(side) {
-        AndroidView({ web.view(side).also { (it.parent as? ViewGroup)?.removeView(it) } }, Modifier.weight(1f).fillMaxHeight())
-        DisposableEffect(Unit) {
-            web.show(side)
-            onDispose { web.show(null) }
+fun BesidePage(web: WebPages, side: Side) = BoxWithConstraints(Modifier.fillMaxSize()) {
+    val total = maxWidth.value.toInt()
+    val wanted = Car.config.collectAsState().value.panel
+    var dragged by remember { mutableStateOf<Int?>(null) }
+    val wide = dragged ?: panelWidth(wanted, total)
+    val px = LocalDensity.current.density
+    val (waits, open) = videoWaits(side)
+    Row(Modifier.fillMaxSize()) {
+        Box(Modifier.width(wide.dp).fillMaxHeight()) {
+            CompositionLocalProvider(LocalDensity provides Density(px * minOf(1f, wide / PANEL_WIDTH.toFloat()), 1f)) { Panel(side) }
+        }
+        Divider(wide, total, px, Modifier.width(24.dp).fillMaxHeight().background(colors.bg), { dragged = it }) { w ->
+            Car.edit { it.copy(panel = w) }
+            dragged = null
+        }
+        if (waits) PassengerQuestion(Modifier.weight(1f).fillMaxHeight(), open)
+        else androidx.compose.runtime.key(side) {
+            AndroidView({ web.view(side).also { (it.parent as? ViewGroup)?.removeView(it) } }, Modifier.weight(1f).fillMaxHeight())
+            DisposableEffect(Unit) {
+                web.show(side)
+                onDispose { web.show(null) }
+            }
         }
     }
 }

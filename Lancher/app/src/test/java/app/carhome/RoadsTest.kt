@@ -39,6 +39,15 @@ class RoadsTest {
         assertEquals("parked", Limit(60, true), f.onFix(lat, lon, 0f, 0.0))
     }
 
+    @Test fun lanesComeFromTheMap() {
+        val r = Roads(File("src/main/assets/roads.bin").readBytes())
+        val f = LimitFinder(r)
+        assertNull("the tiny map does not say", tiny().run { lanes(segment(lat, lon, 0.0)) })
+        val cells = (0..400).mapNotNull { r.segment(13.70 + it * 0.0005, 100.5493, 0.0).takeIf { s -> s >= 0 }?.let(r::lanes) }
+        assertTrue("$cells", cells.isNotEmpty() && cells.all { it.count in 1..7 })
+        assertNull(f.lanes)
+    }
+
     @Test fun shippedRoadsAreUsable() {
         val r = Roads(File("src/main/assets/roads.bin").readBytes())
         // 500 random signed spots from the same OpenStreetMap extract, with the driving direction
@@ -64,10 +73,31 @@ class RoadsTest {
         assertEquals(cam, Camera.parse(cam.toCsv()))
     }
 
+    @Test fun cameraStaysThroughBendsUntilPassed() {
+        val cam = Camera(13.80, 100.5, heading = 0)
+        val watch = CameraWatch()
+        fun at(lat: Double, heading: Double = 0.0, lon: Double = 100.5, speed: Double = 90.0) = watch.onFix(listOf(cam), lat, lon, heading, speed)
+        assertNull("more than 5 km", at(13.750))
+        assertNull("seen once", at(13.757))
+        assertNull("seen twice", at(13.7573))
+        assertEquals(4720.0, at(13.7576)!!.metres, 30.0)
+        assertEquals("a bend that points elsewhere", cam, at(13.765, heading = 70.0)?.camera)
+        assertEquals("waiting at a light", cam, at(13.765, speed = 0.0)?.camera)
+        assertEquals("almost there", 111.0, at(13.799)!!.metres, 3.0)
+        assertNull("passed", at(13.801))
+    }
+
+    @Test fun cameraIsDroppedWhenTheCarTurnsOff() {
+        val cam = Camera(13.80, 100.5)
+        val watch = CameraWatch()
+        for (n in 0..3) watch.onFix(listOf(cam), 13.765 + n * 0.0003, 100.5, 0.0, 90.0)
+        assertEquals(cam, watch.onFix(listOf(cam), 13.766, 100.501, 90.0, 90.0)?.camera)
+        assertNull(watch.onFix(listOf(cam), 13.766, 100.52, 90.0, 90.0))
+    }
+
     @Test fun checkpointsAreKeptApart() {
         val stop = Camera(13.758, 100.5, heading = null, mobile = true)
         assertEquals(stop, Camera.parse(stop.toCsv()))
-        assertEquals("warned earlier than a fixed camera", stop, cameraAhead(listOf(stop), 13.75, 100.5, 0.0, 600.0)?.camera)
         assertEquals("a line saved by version 0.2", false, Camera.parse("13.754,100.5,0,90,1")!!.mobile)
     }
 
@@ -103,5 +133,15 @@ class RoadsTest {
         assertEquals(0f, speedTarget(Drive(gps = true, speedKmh = 3.0, accel = -4.0)))
         assertEquals(51.8f, speedTarget(Drive(gps = true, speedKmh = 50.0, accel = 1.0)), 0.01f)
         assertEquals(0f, speedTarget(Drive(gps = false, speedKmh = 50.0)))
+    }
+
+    @Test fun dividerKeepsRoomOnBothSides() {
+        assertEquals(560, panelWidth(560, 1280))
+        assertEquals(380, panelWidth(100, 1280))
+        assertEquals(793, panelWidth(1200, 1280))
+        assertEquals("the equal split pulls", 640, panelWidth(630, 1280, snap = true))
+        assertEquals(560, panelWidth(570, 1280, snap = true))
+        assertEquals(600, panelWidth(600, 1280, snap = true))
+        assertEquals(634, panelWidth(900, 1024))
     }
 }

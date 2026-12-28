@@ -90,6 +90,8 @@ class AudioMixer(
         var renderedGeneration = Long.MIN_VALUE
         var sourceMappingWasEnabled = false
         @Volatile var initialAudioRendered = false
+        /** CarHome shapes the music only; spoken directions stay as they are. */
+        val equalizer = if (isMediaSink) app.carhome.Equalizer() else null
     }
 
     private val channels = ConcurrentHashMap<Int, Channel>()
@@ -416,7 +418,10 @@ class AudioMixer(
                 state.renderedGeneration = state.buffer.lastRenderGeneration
             }
         }
-        if (active) state.initialAudioRendered = true
+        if (active) {
+            state.initialAudioRendered = true
+            state.equalizer?.process(target, app.carhome.Sound.eq.value)
+        }
         state.timeStretch?.spaceAvailable()
         state.activeThisCycle = active
         return active

@@ -31,7 +31,7 @@ import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-enum class Page { HOME, MAP, VIDEO, TRIP, GAUGE, APPS, SETTINGS, PICK, CAR, REST, LINK }
+enum class Page { HOME, MAP, VIDEO, TRIP, GAUGE, APPS, SETTINGS, PICK, CAR, REST, LINK, SOUND }
 
 fun Activity.fullScreen() {
     if (Build.VERSION.SDK_INT >= 30) {
@@ -82,14 +82,22 @@ class HomeActivity : ComponentActivity() {
                     Page.MAP -> BesidePage(web, Side.MAP)
                     Page.VIDEO -> BesidePage(web, Side.VIDEO)
                     Page.LINK -> LinkPage { page = Page.HOME }
-                    Page.HOME -> HomePage(web, visit) { page = it }
+                    Page.SOUND -> SoundPage {
+                        if (Launch.receiver?.state?.value == LinkState.CONNECTED) Launch.page(this, Page.MAP)
+                        page = Page.HOME
+                    }
+                    Page.HOME -> HomePage(web, visit, { slot = it; page = Page.PICK }) { page = it }
                     Page.TRIP -> TripPage(tab)
                     Page.GAUGE -> GaugePage(tab)
                     Page.APPS -> AppsPage("แอปทั้งหมด", visit, back = { page = Page.HOME }, settings = { page = Page.SETTINGS }) { Launch.app(this, it) }
                     Page.PICK -> AppsPage(slot.title, visit, back = { page = Page.HOME }) { pkg ->
                         Car.choose(slot, pkg)
-                        Launch.app(this, pkg)
-                        page = Page.HOME
+                        if (slot == Slot.FAVOURITE) Launch.page(this, Page.MAP) // back to the strip it was added to
+                        else if (slot.key >= 0) page = Page.HOME // to see it on its key
+                        else {
+                            Launch.app(this, pkg)
+                            page = Page.HOME
+                        }
                     }
                     Page.REST -> RestPage {
                         if (Launch.receiver?.state?.value == LinkState.CONNECTED) Launch.page(this, Page.MAP)
@@ -146,6 +154,11 @@ class HomeActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         Intro.leave()
+    }
+
+    override fun onTopResumedActivityChanged(top: Boolean) {
+        super.onTopResumedActivityChanged(top)
+        Beside.onTop(this, top)
     }
 
     override fun onWindowFocusChanged(focus: Boolean) {
@@ -213,6 +226,11 @@ private fun SettingsPage(visit: Int, askPermissions: () -> Unit, back: () -> Uni
         c.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName == c.packageName
     }
     val update = Updates.state.collectAsState().value
+    val sound by Sound.eq.collectAsState()
+    var plateOpen by remember { mutableStateOf(false) }
+    if (plateOpen) return PlatePage { plateOpen = false }
+    var keysOpen by remember { mutableStateOf(false) }
+    if (keysOpen) return HomeKeysSheet(null, pick) { keysOpen = false }
     var tankOpen by remember { mutableStateOf(false) }
     if (tankOpen) return Stepper(
         "ถังน้ำมันรถเราจุกี่ลิตร", config.tankLitres * 10, 100..1500, "ดูได้จากคู่มือรถ", { tankOpen = false }, whole = true,
@@ -231,7 +249,8 @@ private fun SettingsPage(visit: Int, askPermissions: () -> Unit, back: () -> Uni
                     if (b != null) Option(b, Modifier.weight(1f), onB) else Spacer(Modifier.weight(1f))
                 }
             }
-            row("ข้อมูลรถของฉัน" to "City Turbo", car)
+            row("ข้อมูลรถของฉัน" to "City Turbo", car, "ป้ายทะเบียนรถ" to config.plate.number.ifEmpty { "แตะเพื่อใส่" }, { plateOpen = true })
+            row("ปรับเสียงเพลง (EQ)" to if (sound.on) "เปิด" else "ปิด", { Launch.page(c, Page.SOUND) }, "แอปโปรดหน้าแรก" to config.keys.joinToString(" · ") { keyTitle(c, it) }, { keysOpen = true })
             row(
                 "Launcher หลัก" to if (isHome) "ใช้ตัวนี้อยู่" else "แตะเพื่อตั้ง", { open(Settings.ACTION_HOME_SETTINGS) },
                 "ตำแหน่ง (GPS)" to if (location) "อนุญาตแล้ว" else "แตะเพื่ออนุญาต", askPermissions,

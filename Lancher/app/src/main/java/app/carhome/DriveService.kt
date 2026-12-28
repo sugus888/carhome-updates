@@ -55,7 +55,8 @@ class DriveService : Service(), LocationListener {
     @Volatile private var limits: LimitFinder? = null
     private var warned: String? = null
     private var wasWatched = false
-    private var warnM = 0.0
+    private val watch = CameraWatch()
+    private var warnedStage: CameraStage? = null
     private var wasNear = false
     private var demoUntil = 0L
     private val voice by lazy { Voice(this) }
@@ -97,18 +98,22 @@ class DriveService : Service(), LocationListener {
         }
     }
 
-    /** Once on seeing a camera, once more close to it, and once on joining a road full of cameras. */
+    /** On seeing a camera, when it is one kilometre away and right before it, and once on joining a road full of cameras. */
     private fun warn(ahead: CameraAhead?, onWatchedRoad: Boolean) {
         val joined = onWatchedRoad && !wasWatched
         wasWatched = onWatchedRoad
         val fresh = ahead != null && ahead.camera.id != warned
         if (fresh) {
             warned = ahead.camera.id
+            warnedStage = null
             wasNear = false
         }
+        val stage = ahead?.let { cameraStage(it.metres) }
+        val close = stage == CameraStage.CLOSE && warnedStage != CameraStage.CLOSE
+        if (stage != null) warnedStage = stage
         val near = ahead != null && !wasNear && ahead.metres < 250
         if (near) wasNear = true
-        if (fresh || near) say(ahead, false) else if (joined) say(null, true)
+        if (fresh || close || near) say(ahead, false) else if (joined) say(null, true)
     }
 
     private fun say(ahead: CameraAhead?, road: Boolean) {
@@ -122,7 +127,7 @@ class DriveService : Service(), LocationListener {
         if (!config.cameraVoice) return
         val limit = ahead?.camera?.limit
         val text = if (road) "ถนนนี้มีกล้องหลายจุด" else if (ahead == null) return
-        else "${ahead.kind} อีก ${ahead.rounded} เมตร" + if (limit != null) " จำกัด $limit" else ""
+        else "${ahead.kind} อีก ${spokenDistance(ahead.metres)}" + if (limit != null) " จำกัด $limit" else ""
         handler.postDelayed({ voice.say(text) }, 750)
     }
 
@@ -140,10 +145,7 @@ class DriveService : Service(), LocationListener {
         Car.addDistance(tracker.lastStepM)
         if (tracker.speedKmh > 0) stillSince = 0 else if (stillSince == 0L) stillSince = now
         val heading = tracker.bearing
-        // Braking shortens the warning distance; keep the longer one so a warning on screen does not vanish
-        warnM = maxOf(cameraWarnM(tracker.speedKmh), if (Car.drive.value.camera != null) warnM else 0.0)
-        val camera = if (heading == null || tracker.speedKmh < 8) Car.drive.value.camera?.takeIf { tracker.speedKmh < 8 }
-        else cameraAhead(Car.cameras.value, l.latitude, l.longitude, heading.toDouble(), warnM)
+        val camera = watch.onFix(Car.cameras.value, l.latitude, l.longitude, heading?.toDouble(), tracker.speedKmh)
         val map = limits?.onFix(l.latitude, l.longitude, heading, tracker.speedKmh)
         val own = heading?.let { signHere(Car.signs, l.latitude, l.longitude, it.toDouble(), map?.kmh) }
         val roadLimit = if (own != null) Limit(own.kmh, watched = map?.watched == true, mine = true) else map
@@ -154,8 +156,7 @@ class DriveService : Service(), LocationListener {
             bearing = tracker.bearing, accuracyM = l.accuracy.takeIf { l.hasAccuracy() },
             lat = l.latitude, lon = l.longitude,
             stillMs = if (stillSince == 0L) 0 else now - stillSince, trip = tracker.trip,
-            roadLimit = roadLimit, camera = shownCamera, mapLimit = map?.kmh,
-            nearestCameraM = Car.cameras.value.minOfOrNull { metres(l.latitude, l.longitude, it.lat, it.lon) },
+            roadLimit = roadLimit, camera = shownCamera, mapLimit = map?.kmh, lanes = limits?.lanes,
         )
     }
 
@@ -204,10 +205,13 @@ class DriveService : Service(), LocationListener {
 
         /** Plays a whole warning for a camera that is not there. False while the service cannot run. */
         fun demo(): Boolean = running?.run {
-            demoUntil = SystemClock.elapsedRealtime() + 9000
-            val fake = CameraAhead(Camera(0.0, 0.0, limit = 90), 500.0)
-            Car.drive.update { it.copy(camera = fake) }
-            say(fake, false)
+            demoUntil = SystemClock.elapsedRealtime() + 15_000
+            // One of each stage, as if the car came closer
+            for ((n, far) in listOf(4900.0, 2800.0, 900.0).withIndex()) handler.postDelayed({
+                val fake = CameraAhead(Camera(0.0, 0.0, limit = 90), far)
+                Car.drive.update { it.copy(camera = fake) }
+                if (n != 1) say(fake, false)
+            }, n * 5000L)
         } != null
     }
 }
