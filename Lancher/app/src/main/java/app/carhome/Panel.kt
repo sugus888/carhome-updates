@@ -2,10 +2,8 @@ package app.carhome
 
 import android.content.Context
 import android.view.KeyEvent
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,12 +17,15 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.withStarted
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private val KnownMaps = listOf(
@@ -54,34 +55,38 @@ fun Panel(side: Side) = Box(Modifier.fillMaxSize().clipToBounds()) {
     val was = remember { booleanArrayOf(false) }
     val driving = isDriving(was[0], drive).also { was[0] = it }
 
-    Stage(tone, driving, drive.bearing, middle = 362f, zoom = 0.655f, sky = 1.14f)
+    val speed = smoothSpeed(drive)
+    val turn by Phone.turn.collectAsState()
+    val song = MediaAccess.nowPlaying()
+
+    Stage(tone, driving, drive.bearing, middle = 318f, zoom = 0.5f, sky = 1.14f)
 
     val now = clock()
-    Column(Modifier.padding(26.dp, 26.dp)) {
+    Column(Modifier.padding(26.dp, 24.dp)) {
         Big(now.hhmm(), 84, 200)
         T("วัน${Weekdays[now.dayOfWeek.value - 1]} ${now.dayOfMonth} ${Months[now.monthValue - 1]}", 21, Modifier.padding(top = 6.dp), colors.sub)
     }
-    if (driving || limit != null) Box(Modifier.padding(26.dp, 176.dp)) { LimitSign(limit, config.limitKmh != null) { open = Open.LIMIT } }
-    SpeedArc(drive, limit, tone, Modifier.align(Alignment.TopEnd).padding(20.dp).size(208.dp))
+    if (driving || limit != null) Box(Modifier.padding(26.dp, 164.dp)) { LimitSign(limit) { open = Open.LIMIT } }
+    SpeedArc(drive, speed, limit, tone, Modifier.align(Alignment.TopEnd).padding(18.dp).size(222.dp))
 
-    Row(Modifier.align(Alignment.BottomCenter).padding(16.dp, 118.dp).fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        @Composable fun key(icon: Int, label: String, color: Color = colors.ink, onClick: () -> Unit) =
-            Box(Modifier.size(64.dp).tile(Color.Transparent, onClick = onClick), Alignment.Center) { Icon(icon, 34, color, label) }
-        if (driving) Spacer(Modifier.size(64.dp)) else key(R.drawable.ic_rotate, "หมุนรถ", if (spinning) colors.accent else colors.ink) { spinning = !spinning }
-        Note(drive, limit, pace, Modifier.weight(1f).wrapContentWidth()) { open = Open.CAMERA }
-        when (config.theme) {
-            ThemeMode.AUTO -> Box(Modifier.size(64.dp).tile(Color.Transparent) { nextTheme() }, Alignment.Center) { T("ออโต้", 19, weight = 500) }
-            ThemeMode.DAY -> key(R.drawable.ic_sun, "กลางวัน") { nextTheme() }
-            ThemeMode.NIGHT -> key(R.drawable.ic_moon, "กลางคืน") { nextTheme() }
+    Column(Modifier.align(Alignment.BottomCenter).padding(18.dp).fillMaxWidth(), Arrangement.spacedBy(9.dp)) {
+        Row(Modifier.fillMaxWidth().height(56.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            @Composable fun key(icon: Int, label: String, color: Color = colors.ink, onClick: () -> Unit) =
+                Box(Modifier.size(60.dp).tile(Color.Transparent, onClick = onClick), Alignment.Center) { Icon(icon, 32, color, label) }
+            if (driving) Spacer(Modifier.size(60.dp)) else key(R.drawable.ic_rotate, "หมุนรถ", if (spinning) colors.accent else colors.ink) { spinning = !spinning }
+            Note(drive, limit, pace, Modifier.weight(1f).wrapContentWidth()) { open = Open.CAMERA }
+            key(R.drawable.ic_volume, "ระดับเสียง") { showVolume(c) }
         }
-        key(R.drawable.ic_volume, "ระดับเสียง") { showVolume(c) }
-    }
-
-    Row(Modifier.align(Alignment.BottomCenter).padding(18.dp).fillMaxWidth().height(92.dp), Arrangement.spacedBy(9.dp)) {
-        MediaKeys(side, Modifier.weight(1f).fillMaxHeight())
-        PanelKey(R.drawable.ic_layout_grid, "แอป") { Launch.page(c, Page.APPS) }
-        PanelKey(R.drawable.ic_moon, "พักจอ") { Launch.page(c, Page.REST) }
-        PanelKey(R.drawable.ic_adjustments, "เมนู") { open = Open.MENU }
+        // What helps most right now: the next turn, otherwise how this drive is going
+        turn?.let { TurnCard(it, Modifier.fillMaxWidth().height(92.dp)) } ?: TripFacts(drive) { Launch.page(c, Page.TRIP) }
+        AccelStrip(drive, tone, Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 5.dp).height(12.dp))
+        if (song != null) SongLine(song)
+        Row(Modifier.fillMaxWidth().height(92.dp), Arrangement.spacedBy(9.dp)) {
+            MediaKeys(side, song, Modifier.weight(1f).fillMaxHeight())
+            PanelKey(R.drawable.car_ic_home, "หน้าแรก", colors.accent) { Launch.page(c, Page.HOME) }
+            PanelKey(R.drawable.ic_layout_grid, "แอป") { Launch.page(c, Page.APPS) }
+            PanelKey(R.drawable.ic_adjustments, "เมนู") { open = Open.MENU }
+        }
     }
     when (open) {
         // Some of its choices open the next sheet, so it must not close that one
@@ -100,14 +105,15 @@ fun nextTheme() = Car.edit { it.copy(theme = ThemeMode.entries[(it.theme.ordinal
 private fun MenuSheet(c: Context, go: (Open) -> Unit, close: () -> Unit) = Sheet(
     "เมนู",
     listOf(
-        Choice("หน้าแรก", R.drawable.car_ic_home, false) { Launch.page(c, Page.HOME) },
+        Choice("พักจอ", R.drawable.ic_moon, false) { Launch.page(c, Page.REST) },
+        Choice("แสงหน้าจอ", R.drawable.ic_sun, false) { nextTheme() },
         Choice("ผู้ช่วยเสียง", R.drawable.ic_microphone, false) { Launch.assistant(c) },
         Choice("โทรศัพท์", R.drawable.car_ic_phone, false) { Launch.phone(c) },
         Choice("กล้อง ด่าน", R.drawable.ic_device_cctv, false) { go(Open.CAMERA) },
         Choice("ทริป", R.drawable.ic_route, false) { Launch.page(c, Page.TRIP) },
         Choice("เกจ", R.drawable.ic_gauge, false) { Launch.page(c, Page.GAUGE) },
         Choice("แอปนำทาง", R.drawable.ic_switch_horizontal, false) { go(Open.MAP) },
-        Choice("Android Auto", R.drawable.ic_device_mobile, false) { Launch.phoneLink(c) },
+        Choice("เชื่อมต่อมือถือ", R.drawable.ic_device_mobile, false) { Launch.page(c, Page.LINK) },
         Choice("ปรับแต่ง", R.drawable.ic_adjustments, false) { go(Open.LOOK) },
         Choice("ตั้งค่า", R.drawable.ic_settings, false) { Launch.page(c, Page.SETTINGS) },
     ),
@@ -116,11 +122,12 @@ private fun MenuSheet(c: Context, go: (Open) -> Unit, close: () -> Unit) = Sheet
 
 /** The speed inside an arc of marks from 0 to 170 km/h; the marks lean in around the hand. */
 @Composable
-private fun SpeedArc(drive: Drive, limit: Limit?, tone: Color, modifier: Modifier) = Box(modifier, Alignment.Center) {
-    val at by animateFloatAsState(if (drive.gps) drive.speedKmh.toFloat().coerceIn(0f, 170f) else 0f, tween(900, easing = LinearEasing), label = "arc")
+private fun SpeedArc(drive: Drive, speed: State<Float>, limit: Limit?, tone: Color, modifier: Modifier) = Box(modifier, Alignment.Center) {
+    val best = drive.trip.maxKmh.toFloat().coerceAtMost(170f)
     val p = colors
     Canvas(Modifier.fillMaxSize()) {
         val r = size.minDimension / 2
+        val at = speed.value.coerceIn(0f, 170f)
         fun mark(v: Float, from: Float, to: Float, color: Color, width: Float) {
             val a = Math.toRadians(135.0 + v / 170 * 270)
             val way = Offset(cos(a).toFloat(), sin(a).toFloat()) * r
@@ -128,13 +135,14 @@ private fun SpeedArc(drive: Drive, limit: Limit?, tone: Color, modifier: Modifie
         }
         for (v in 0..170 step 2) {
             val lean = 0.13f * exp(-((v - at) / 6) * ((v - at) / 6))
-            mark(v.toFloat(), 0.98f, 0.91f - lean, if (drive.gps && v < at) tone else p.sub.copy(alpha = 0.6f), 2f)
+            mark(v.toFloat(), 0.98f, 0.91f - lean, if (drive.gps && v < at) tone else p.ink.copy(alpha = 0.6f), 3.2f)
         }
-        if (limit != null) mark(limit.kmh.toFloat(), 1f, 0.84f, SignRed, 4f)
-        mark(at, 1f, 0.72f, tone, 3.5f)
+        if (best >= 5) mark(best, 1f, 0.82f, p.near, 5f)
+        if (limit != null) mark(limit.kmh.toFloat(), 1f, 0.82f, SignRed, 6f)
+        mark(at, 1f, 0.7f, tone, 6f)
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        CompositionLocalProvider(LocalPalette provides colors.copy(ink = tone)) { Big(if (drive.gps) drive.speedKmh.toInt().toString() else "–", 78, 300) }
+        CompositionLocalProvider(LocalPalette provides colors.copy(ink = tone)) { SpeedNumber(speed, drive.gps, 80, 500) }
         T(if (drive.gps) "กม./ชม." else "กำลังหา GPS", 18, color = colors.sub)
     }
 }
@@ -144,18 +152,37 @@ private val Modifier.glass @Composable get() = clip(RoundedCornerShape(26.dp))
     .border(1.5.dp, if (dark) Color(0x33FFFFFF) else Color(0xCCFFFFFF), RoundedCornerShape(26.dp))
 
 @Composable
-private fun PanelKey(icon: Int, text: String, onClick: () -> Unit) = Column(
+private fun PanelKey(icon: Int, text: String, back: Color? = null, onClick: () -> Unit) = Column(
     Modifier.width(78.dp).fillMaxHeight().glass.clickable(onClick = onClick), Arrangement.Center, Alignment.CenterHorizontally,
 ) {
-    Box(Modifier.size(46.dp).tile(if (dark) Color(0x26FFFFFF) else Color(0x22203040), 23.dp), Alignment.Center) { Icon(icon, 27, colors.ink) }
+    Box(Modifier.size(46.dp).tile(back ?: if (dark) Color(0x26FFFFFF) else Color(0x22203040), 23.dp), Alignment.Center) { Icon(icon, 27, if (back != null) colors.onAccent else colors.ink) }
     T(text, 17, Modifier.padding(top = 2.dp))
+}
+
+@Composable
+private fun TripFacts(drive: Drive, onClick: () -> Unit) = Row(Modifier.fillMaxWidth().height(72.dp).glass.clickable(onClick = onClick), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
+    val trip = drive.trip
+    @Composable fun fact(value: String, name: String, color: Color = colors.ink) = Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        T(value, 27, color = color, weight = 700)
+        T(name, 16, color = colors.sub, weight = 500)
+    }
+    fact("%.1f".format(trip.distanceM / 1000), "กม.")
+    fact(hoursMinutes(trip.movingMs), "ชม.ขับ")
+    fact(if (trip.movingMs < 1000) "–" else "${trip.averageKmh.toInt()}", "เฉลี่ย")
+    fact(if (trip.maxKmh < 5) "–" else "${trip.maxKmh.roundToInt()}", "สูงสุด", colors.near)
+}
+
+@Composable
+private fun SongLine(song: Song) = Row(Modifier.fillMaxWidth().height(56.dp).glass.padding(horizontal = 14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    song.art?.let { Image(it.asImageBitmap(), null, Modifier.size(42.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop) } ?: Icon(R.drawable.ic_play_solid, 24)
+    T(song.title.ifEmpty { "กำลังเล่นเพลง" }, 21, Modifier.weight(1f, fill = false), weight = 600)
+    if (song.artist.isNotEmpty()) T(song.artist, 18, Modifier.widthIn(max = 170.dp), colors.sub)
 }
 
 /** YouTube, or the way back to the map while it is open, and the keys for whatever is playing. */
 @Composable
-private fun MediaKeys(side: Side, modifier: Modifier) {
+private fun MediaKeys(side: Side, song: Song?, modifier: Modifier) {
     val c = LocalContext.current
-    val song by MediaAccess.song.collectAsState()
     fun press(key: Int) = MediaAccess.press(c, key)
     Row(modifier.glass.padding(horizontal = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         if (side == Side.VIDEO) Box(Modifier.size(52.dp).tile(colors.accent, 15.dp) { go(c, Tab.MAP) }, Alignment.Center) { Icon(R.drawable.ic_map_pin, 32, colors.onAccent, "แผนที่") }

@@ -14,6 +14,7 @@ import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Bundle
@@ -21,9 +22,28 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.speech.tts.TextToSpeech
 import android.util.Log
 import kotlinx.coroutines.flow.update
 import kotlin.concurrent.thread
+
+/** Speaks Thai when the box has a Thai voice, and says nothing otherwise; the beep always comes first. */
+private class Voice(private val c: Context) {
+    private var ready = false
+    private val speech: TextToSpeech = TextToSpeech(c) { status ->
+        ready = status == TextToSpeech.SUCCESS && runCatching { talk() }.getOrDefault(false)
+    }
+
+    private fun talk() = speech.setLanguage(java.util.Locale("th", "TH")) >= TextToSpeech.LANG_AVAILABLE
+
+    fun say(text: String) {
+        if (!ready) return
+        speech.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+        speech.speak(text, TextToSpeech.QUEUE_FLUSH, null, "camera")
+    }
+
+    fun close() = speech.shutdown()
+}
 
 /** Reads GPS once a second and keeps the trip running while other apps are on screen. */
 class DriveService : Service(), LocationListener {
@@ -36,10 +56,17 @@ class DriveService : Service(), LocationListener {
     private var warned: String? = null
     private var wasWatched = false
     private var warnM = 0.0
+    private var wasNear = false
+    private var demoUntil = 0L
+    private val voice by lazy { Voice(this) }
 
     private val tick = object : Runnable {
         override fun run() {
             if (SystemClock.elapsedRealtime() - lastFixAt > 5000) Car.drive.update { it.copy(gps = false, accel = 0.0) }
+            if (demoUntil in 1..SystemClock.elapsedRealtime()) {
+                demoUntil = 0
+                Car.drive.update { it.copy(camera = null) }
+            }
             if (++ticks % 15 == 0) Car.save(tracker.trip)
             handler.postDelayed(this, 1000)
         }
@@ -57,6 +84,7 @@ class DriveService : Service(), LocationListener {
             .firstOrNull { it in manager.allProviders }
         if (provider != null) manager.requestLocationUpdates(provider, 1000L, 0f, this)
         handler.post(tick)
+        voice // loading a voice takes seconds, so not at the first camera
         thread {
             // Without the data the launcher still works, with a sign the user sets by hand
             runCatching {
@@ -69,19 +97,33 @@ class DriveService : Service(), LocationListener {
         }
     }
 
-    /** Two short beeps, once per camera and once on joining a road full of cameras. */
+    /** Once on seeing a camera, once more close to it, and once on joining a road full of cameras. */
     private fun warn(ahead: CameraAhead?, onWatchedRoad: Boolean) {
         val joined = onWatchedRoad && !wasWatched
         wasWatched = onWatchedRoad
         val fresh = ahead != null && ahead.camera.id != warned
-        if (fresh) warned = ahead.camera.id
-        if (!fresh && !joined) return
-        if (!Car.config.value.cameraSound) return
-        runCatching {
-            val tone = ToneGenerator(AudioManager.STREAM_MUSIC, 80)
-            tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 400)
-            handler.postDelayed({ tone.release() }, 600)
+        if (fresh) {
+            warned = ahead.camera.id
+            wasNear = false
         }
+        val near = ahead != null && !wasNear && ahead.metres < 250
+        if (near) wasNear = true
+        if (fresh || near) say(ahead, false) else if (joined) say(null, true)
+    }
+
+    private fun say(ahead: CameraAhead?, road: Boolean) {
+        val config = Car.config.value
+        if (!config.cameraSound) return
+        runCatching {
+            val tone = ToneGenerator(AudioManager.STREAM_MUSIC, ToneGenerator.MAX_VOLUME)
+            tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 700)
+            handler.postDelayed({ tone.release() }, 900)
+        }
+        if (!config.cameraVoice) return
+        val limit = ahead?.camera?.limit
+        val text = if (road) "ถนนนี้มีกล้องหลายจุด" else if (ahead == null) return
+        else "${ahead.kind} อีก ${ahead.rounded} เมตร" + if (limit != null) " จำกัด $limit" else ""
+        handler.postDelayed({ voice.say(text) }, 750)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
@@ -102,14 +144,18 @@ class DriveService : Service(), LocationListener {
         warnM = maxOf(cameraWarnM(tracker.speedKmh), if (Car.drive.value.camera != null) warnM else 0.0)
         val camera = if (heading == null || tracker.speedKmh < 8) Car.drive.value.camera?.takeIf { tracker.speedKmh < 8 }
         else cameraAhead(Car.cameras.value, l.latitude, l.longitude, heading.toDouble(), warnM)
-        val roadLimit = limits?.onFix(l.latitude, l.longitude, heading, tracker.speedKmh)
-        warn(camera, roadLimit?.watched == true)
+        val map = limits?.onFix(l.latitude, l.longitude, heading, tracker.speedKmh)
+        val own = heading?.let { signHere(Car.signs, l.latitude, l.longitude, it.toDouble(), map?.kmh) }
+        val roadLimit = if (own != null) Limit(own.kmh, watched = map?.watched == true, mine = true) else map
+        if (SystemClock.elapsedRealtime() > demoUntil) warn(camera, roadLimit?.watched == true)
+        val shownCamera = if (SystemClock.elapsedRealtime() > demoUntil) camera else Car.drive.value.camera
         Car.drive.value = Drive(
             gps = true, speedKmh = tracker.speedKmh, accel = tracker.accel, altitude = tracker.altitude,
             bearing = tracker.bearing, accuracyM = l.accuracy.takeIf { l.hasAccuracy() },
             lat = l.latitude, lon = l.longitude,
             stillMs = if (stillSince == 0L) 0 else now - stillSince, trip = tracker.trip,
-            roadLimit = roadLimit, camera = camera,
+            roadLimit = roadLimit, camera = shownCamera, mapLimit = map?.kmh,
+            nearestCameraM = Car.cameras.value.minOfOrNull { metres(l.latitude, l.longitude, it.lat, it.lon) },
         )
     }
 
@@ -130,6 +176,7 @@ class DriveService : Service(), LocationListener {
         getSystemService(LocationManager::class.java).removeUpdates(this)
         Car.save(tracker.trip)
         running = null
+        voice.close()
         super.onDestroy()
     }
 
@@ -154,5 +201,13 @@ class DriveService : Service(), LocationListener {
         }
 
         fun newTrip() = running?.newTrip()
+
+        /** Plays a whole warning for a camera that is not there. False while the service cannot run. */
+        fun demo(): Boolean = running?.run {
+            demoUntil = SystemClock.elapsedRealtime() + 9000
+            val fake = CameraAhead(Camera(0.0, 0.0, limit = 90), 500.0)
+            Car.drive.update { it.copy(camera = fake) }
+            say(fake, false)
+        } != null
     }
 }

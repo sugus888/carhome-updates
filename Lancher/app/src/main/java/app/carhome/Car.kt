@@ -31,7 +31,7 @@ enum class Backdrop(val label: String, val day: Int, val night: Int) {
 }
 
 /** What is shown beside the panel. */
-enum class Side { MAP, VIDEO }
+enum class Side { MAP, VIDEO, TRAFFIC }
 
 enum class Slot(val title: String) { MAP("เลือกแอปนำทาง"), PHONE_LINK("เลือกแอป Android Auto / CarPlay") }
 
@@ -49,6 +49,9 @@ data class Config(
     /** The light under the car. */
     val glow: Paint = Paint.RED,
     val backdrop: Backdrop = Backdrop.CITY,
+    /** Google's live traffic instead of the offline map on the first page. */
+    val traffic: Boolean = false,
+    val cameraVoice: Boolean = true,
 )
 
 data class Totals(
@@ -71,11 +74,15 @@ data class Drive(
     val stillMs: Long = 0,
     val trip: Trip = Trip(),
     val roadLimit: Limit? = null,
+    /** What the map says, also where the user knows better. */
+    val mapLimit: Int? = null,
+    /** Straight distance to the closest known camera, so that it shows when the warnings have nothing to warn of. */
+    val nearestCameraM: Double? = null,
     val camera: CameraAhead? = null,
 )
 
 /** The limit in force: the one set by hand, otherwise the one from the map. */
-fun limitNow(config: Config, drive: Drive): Limit? = config.limitKmh?.let { Limit(it) } ?: drive.roadLimit
+fun limitNow(config: Config, drive: Drive): Limit? = config.limitKmh?.let { Limit(it, mine = true) } ?: drive.roadLimit
 
 class CarApp : Application() {
     override fun onCreate() {
@@ -90,12 +97,15 @@ object Car {
     val totals = MutableStateFlow(Totals())
     val drive = MutableStateFlow(Drive())
     val cameras = MutableStateFlow(emptyList<Camera>())
+    var signs = emptyList<Sign>()
+        private set
     private lateinit var prefs: SharedPreferences
 
     fun init(context: Context) {
         prefs = context.getSharedPreferences("car", Context.MODE_PRIVATE)
         config.value = readConfig()
         totals.value = readTotals()
+        signs = prefs.getStringSet("signs", emptySet())!!.mapNotNull { Sign.parse(it) }
     }
 
     fun edit(change: (Config) -> Config) {
@@ -107,6 +117,7 @@ object Car {
             .putString("theme", c.theme.name)
             .putBoolean("mapFirst", c.openMapAtStart).putBoolean("mapMoving", c.mapWhenMoving)
             .putString("accent", c.accent.name).putString("glow", c.glow.name).putString("backdrop", c.backdrop.name)
+            .putBoolean("traffic", c.traffic).putBoolean("camVoice", c.cameraVoice)
             .apply()
     }
 
@@ -151,6 +162,19 @@ object Car {
         val removed = prefs.getStringSet("camsRemoved", emptySet())!!
         val mine = prefs.getStringSet("camsMine", emptySet())!!.mapNotNull { Camera.parse(it, true) }
         cameras.value = shipped.mapNotNull { Camera.parse(it) }.filter { it.id !in removed } + mine
+    }
+
+    /** Notes the real limit of the road being driven, or with null goes back to the map. Without a known road it holds everywhere. */
+    fun setLimit(kmh: Int?) {
+        val d = drive.value
+        val heading = d.bearing
+        if (d.gps && d.lat != null && d.lon != null && heading != null) {
+            val here = signHere(signs, d.lat, d.lon, heading.toDouble(), d.mapLimit)
+            signs = (signs - setOfNotNull(here)) + listOfNotNull(kmh?.let { Sign(d.lat, d.lon, heading.toInt(), it, d.mapLimit) })
+            prefs.edit().putStringSet("signs", signs.map { it.toCsv() }.toSet()).apply()
+            drive.update { it.copy(roadLimit = kmh?.let { v -> Limit(v, mine = true) }) }
+            edit { it.copy(limitKmh = null) }
+        } else edit { it.copy(limitKmh = kmh) }
     }
 
     fun addCamera(camera: Camera) {
@@ -208,6 +232,7 @@ object Car {
             Paint.entries.find { it.name == prefs.getString("accent", "") } ?: d.accent,
             Paint.entries.find { it.name == prefs.getString("glow", "") } ?: d.glow,
             Backdrop.entries.find { it.name == prefs.getString("backdrop", "") } ?: d.backdrop,
+            prefs.getBoolean("traffic", d.traffic), prefs.getBoolean("camVoice", d.cameraVoice),
         )
     }
 

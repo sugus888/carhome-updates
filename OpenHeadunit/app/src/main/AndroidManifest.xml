@@ -187,13 +187,7 @@
             android:launchMode="singleTask"
             android:theme="@style/SplashTheme">
 
-            <!-- Primary Launcher Filter -->
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-
-                <category android:name="android.intent.category.LAUNCHER" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
+            <!-- No launcher filter: CarHome's HomeActivity is the only icon and the only home screen -->
 
             <!-- Navigation Role Registration (allows selecting as default nav app) -->
             <intent-filter>
@@ -208,10 +202,6 @@
                 <action android:name="android.intent.action.NAVIGATE" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
-
-            <meta-data
-                android:name="android.app.shortcuts"
-                android:resource="@xml/shortcuts" />
 
             <!-- Navigation Intent Filters & Deep Links -->
             <intent-filter>
@@ -262,11 +252,7 @@
             android:targetActivity=".main.MainActivity"
             android:enabled="false"
             android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.HOME" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
+            <!-- Kept without its HOME filter: a box where it was once switched on must not offer it as a second home -->
         </activity-alias>
 
         <activity

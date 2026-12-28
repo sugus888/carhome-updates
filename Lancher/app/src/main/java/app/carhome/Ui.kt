@@ -179,9 +179,11 @@ fun paceColor(normal: Color = colors.accent): Color {
 @Composable
 fun SpeedRow(size: Int, modifier: Modifier, onSign: () -> Unit) = Row(modifier, Arrangement.SpaceBetween, Alignment.CenterVertically) {
     val drive by Car.drive.collectAsState()
+    val speed = smoothSpeed(drive)
+    val shown by remember { derivedStateOf { speed.value.roundToInt() } }
     Column {
         BasicText(
-            if (drive.gps) drive.speedKmh.toInt().toString() else "–",
+            if (drive.gps) "$shown" else "–",
             style = TextStyle(
                 color = paceColor(), fontSize = size.sp, lineHeight = (size * 0.9f).sp,
                 fontWeight = FontWeight(600), fontFamily = Anuphan, fontFeatureSettings = "tnum",
@@ -192,18 +194,18 @@ fun SpeedRow(size: Int, modifier: Modifier, onSign: () -> Unit) = Row(modifier, 
         T("กม./ชม.", 19, color = colors.sub)
     }
     val config by Car.config.collectAsState()
-    LimitSign(limitNow(config, drive), config.limitKmh != null, onSign)
+    LimitSign(limitNow(config, drive), onSign)
 }
 
 @Composable
-fun LimitSign(limit: Limit?, byHand: Boolean, onClick: () -> Unit) = Column(horizontalAlignment = Alignment.CenterHorizontally) {
+fun LimitSign(limit: Limit?, onClick: () -> Unit) = Column(horizontalAlignment = Alignment.CenterHorizontally) {
     // Red only for a sign that really exists or was set by hand; grey for a guess
     val ring = if (limit == null) colors.track else if (limit.estimated) colors.sub else SignRed
     Box(
         Modifier.requiredSize(104.dp).tile(ring, 52.dp, onClick).padding(12.dp).tile(Color.White, 40.dp),
         Alignment.Center,
     ) { T(limit?.kmh?.toString() ?: "–", if ((limit?.kmh ?: 0) >= 100) 38 else 46, color = Color(0xFF111111), weight = 600) }
-    T(if (byHand) "ตั้งเอง" else if (limit?.estimated == true) "ประมาณ" else "", 17, color = colors.sub)
+    T(if (limit?.mine == true) "ตั้งเอง" else if (limit?.estimated == true) "ประมาณ" else "", 17, color = colors.sub)
 }
 
 data class Choice(val label: String, val icon: Int?, val on: Boolean, val pick: () -> Unit)
@@ -240,20 +242,21 @@ fun Sheet(title: String, choices: List<Choice>, close: () -> Unit, columns: Int 
 
 @Composable
 fun LimitSheet(columns: Int, close: () -> Unit) {
-    val now = Car.config.collectAsState().value.limitKmh
+    val limit = limitNow(Car.config.collectAsState().value, Car.drive.collectAsState().value)
+    val now = limit?.kmh?.takeIf { limit.mine }
     Sheet(
-        "ป้ายจำกัดความเร็ว",
+        "ป้ายจริงบนถนนนี้บอกเท่าไร (จำไว้ให้ครั้งหน้า)",
         (listOf(null) + listOf(30, 40, 50, 60, 70, 80, 90, 100, 110, 120)).map { v ->
-            Choice(v?.let { "$it" } ?: "ตามแผนที่", null, v == now) { Car.edit { it.copy(limitKmh = v) } }
+            Choice(v?.let { "$it" } ?: "ตามแผนที่", null, v == now) { Car.setLimit(v) }
         },
         close, columns,
     )
 }
 
-fun CameraAhead.text(): String {
-    val what = if (camera.mobile) "จุดตั้งด่านลอย" else if (camera.confirmed) "กล้อง" else "อาจมีกล้อง"
-    return "$what ${(metres / 50).roundToInt() * 50} ม."
-}
+val CameraAhead.kind get() = if (camera.mobile) "จุดตั้งด่านลอย" else if (camera.confirmed) "กล้องจับความเร็ว" else "อาจมีกล้อง"
+val CameraAhead.rounded get() = (metres / 50).roundToInt() * 50
+
+fun CameraAhead.text() = "$kind $rounded ม."
 
 val CameraAhead.icon get() = if (camera.mobile) R.drawable.ic_barrier_block else R.drawable.ic_device_cctv
 

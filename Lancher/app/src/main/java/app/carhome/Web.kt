@@ -12,12 +12,17 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.doOnLayout
+import kotlinx.coroutines.delay
 
 /**
  * Google Maps and YouTube as pages of this app. Android does not let an app draw another app inside itself,
@@ -26,6 +31,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 class WebPages(private val activity: Activity) {
     private val views = mutableMapOf<Side, WebView>()
     private var fullScreen: View? = null
+    /** Where the map page was opened, once it had to fall back to Waze. */
+    private var wazeAt: Pair<Double, Double>? = null
 
     fun view(side: Side): WebView = views.getOrPut(side) { create(side) }
 
@@ -41,11 +48,16 @@ class WebPages(private val activity: Activity) {
                 if (request.hasGesture()) openApp(request.url)
                 return true
             }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                // Google's page goes white in older WebViews: it writes "NaNz" as its zoom
+                if (side == Side.MAP && "NaNz" in url) view.post { centreWaze(view) }
+            }
         }
         webChromeClient = object : WebChromeClient() {
             override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
                 val host = Uri.parse(origin).host.orEmpty()
-                callback.invoke(origin, side == Side.MAP && (host == "google.com" || host.endsWith(".google.com")), false)
+                callback.invoke(origin, side != Side.VIDEO && (host == "google.com" || host.endsWith(".google.com") || host == OWN_HOST || host == "embed.waze.com"), false)
             }
 
             override fun onShowCustomView(view: View, callback: CustomViewCallback) {
@@ -56,7 +68,11 @@ class WebPages(private val activity: Activity) {
 
             override fun onHideCustomView() = leaveFullScreen()
         }
-        loadUrl(if (side == Side.MAP) "https://www.google.com/maps?hl=th" else "https://m.youtube.com/?hl=th")
+        when (side) {
+            Side.MAP -> doOnLayout { loadUrl(Car.drive.value.let { d -> trafficUrl(d.lat ?: return@let null, d.lon ?: return@let null) } ?: "https://www.google.com/maps?hl=th") }
+            Side.VIDEO -> loadUrl("https://m.youtube.com/?hl=th")
+            Side.TRAFFIC -> {}
+        }
     }
 
     private fun openApp(url: Uri) {
@@ -84,13 +100,65 @@ class WebPages(private val activity: Activity) {
         return true
     }
 
+    private fun centreWaze(view: WebView) {
+        val here = Car.drive.value.let { (it.lat ?: return@let null) to (it.lon ?: return@let null) }
+        wazeAt = here ?: (0.0 to 0.0)
+        view.showTraffic(here?.first, here?.second)
+    }
+
     /** Only the page on screen runs: a hidden video stops, a hidden map stops using data. */
     fun show(side: Side?) {
         if (side != Side.VIDEO) leaveFullScreen()
         views.forEach { (s, v) -> if (s == side) v.onResume() else v.onPause() }
+        // Coming back to the map after a drive: start from where the car is now
+        val old = wazeAt ?: return
+        val now = Car.drive.value
+        if (side == Side.MAP && now.lat != null && now.lon != null && metres(old.first, old.second, now.lat, now.lon) > TRAFFIC_MOVE_M) centreWaze(view(side))
     }
 
     fun close() = views.values.forEach { it.destroy() }
+}
+
+/** Google's own map page with live traffic on it. There is no free way to put the traffic on our own map. */
+private fun trafficUrl(lat: Double, lon: Double, zoom: Int = 15) = "https://www.google.com/maps/@%.5f,%.5f,%dz/data=!5m1!1e1?hl=th".format(java.util.Locale.ROOT, lat, lon, zoom)
+
+/** The origin of our own little page around Waze; a real one is needed for "where am I". */
+private const val OWN_HOST = "carhome.invalid"
+
+/** Waze's free live map, made for use inside other pages. It works in every WebView and refreshes its own traffic. */
+private fun WebView.showTraffic(lat: Double?, lon: Double?) {
+    val src = "https://embed.waze.com/iframe?zoom=15&lat=%.5f&lon=%.5f".format(java.util.Locale.ROOT, lat ?: 13.7563, lon ?: 100.5018)
+    loadDataWithBaseURL("https://$OWN_HOST/", """<meta name="viewport" content="width=device-width"><iframe allow="geolocation" style="border:0;position:fixed;inset:0;width:100%;height:100%" src="$src"></iframe>""", "text/html", "utf-8", null)
+}
+
+private const val TRAFFIC_MOVE_M = 700.0
+
+/** Live traffic around the car; moved on after some hundred metres, because the page does not follow by itself. */
+@Composable
+fun TrafficMap(web: WebPages, drive: Drive, modifier: Modifier) {
+    val lat = drive.lat
+    val lon = drive.lon
+    Box(modifier.clip(RoundedCornerShape(24.dp)).background(colors.card), Alignment.Center) {
+        if (lat == null || lon == null) return@Box T("รอตำแหน่ง GPS", 20, color = colors.sub)
+        val here by rememberUpdatedState(lat to lon)
+        LaunchedEffect(web) {
+            var at: Pair<Double, Double>? = null
+            while (true) {
+                val (y, x) = here
+                val old = at
+                if (old == null || metres(old.first, old.second, y, x) > TRAFFIC_MOVE_M) {
+                    web.view(Side.TRAFFIC).showTraffic(y, x)
+                    at = here
+                }
+                delay(3000)
+            }
+        }
+        AndroidView({ web.view(Side.TRAFFIC).also { (it.parent as? ViewGroup)?.removeView(it) } }, Modifier.fillMaxSize())
+        DisposableEffect(Unit) {
+            web.show(Side.TRAFFIC)
+            onDispose { web.show(null) }
+        }
+    }
 }
 
 /** The map or video with the control strip, both on one page of this app. */

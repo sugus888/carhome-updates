@@ -12,8 +12,29 @@ import kotlin.math.sin
 /**
  * A speed limit. [estimated] means the usual limit for this type of road, not a mapped sign.
  * [watched] roads have cameras all along, in places nobody has listed.
+ * [mine] was set by the user, for this road or for everywhere.
  */
-data class Limit(val kmh: Int, val estimated: Boolean = false, val watched: Boolean = false)
+data class Limit(val kmh: Int, val estimated: Boolean = false, val watched: Boolean = false, val mine: Boolean = false)
+
+/** What the sign beside the road really says, noted by the user where the map said [was]. */
+data class Sign(val lat: Double, val lon: Double, val heading: Int, val kmh: Int, val was: Int?) {
+    fun toCsv() = "$lat,$lon,$heading,$kmh,${was ?: ""}"
+
+    companion object {
+        fun parse(line: String): Sign? {
+            val p = line.split(',')
+            if (p.size < 5) return null
+            return Sign(p[0].toDoubleOrNull() ?: return null, p[1].toDoubleOrNull() ?: return null, p[2].toIntOrNull() ?: return null, p[3].toIntOrNull() ?: return null, p[4].toIntOrNull())
+        }
+    }
+}
+
+private const val SIGN_REACH_M = 3000.0
+
+/** The user's own sign for this stretch: close by, the same way, and with the map still saying the same as when it was noted. */
+fun signHere(signs: List<Sign>, lat: Double, lon: Double, heading: Double, map: Int?): Sign? =
+    signs.filter { it.was == map && turn(it.heading.toDouble(), heading) < 45 && metres(lat, lon, it.lat, it.lon) < SIGN_REACH_M }
+        .minByOrNull { metres(lat, lon, it.lat, it.lon) }
 
 private const val METRES = 1.11195 // in 1e-5 degrees of latitude
 

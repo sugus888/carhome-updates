@@ -75,6 +75,14 @@ class AapNavigationHelper(
     @Suppress("DEPRECATION") // Single bridge: legacy nextEventType/turnSide → NavigationUpdateIntent
     fun sendFullNavigationBroadcast(snapshot: NavigationSnapshot, navEventType: Int) {
         val prepared = prepareFullNavigationMessage(snapshot, navEventType)
+        val icon = toOverlayIcon(
+            maneuverType = prepared.nextManeuver?.let { NavigationStatus.NavigationManeuver.NavigationType.forNumber(it) },
+            nextEventType = prepared.nextEventType,
+            turnSide = prepared.turnSide
+        )
+        app.carhome.Phone.turn.value = if (navEventType == 2 /* stop */ || icon == null && prepared.distanceMeters == null) null else app.carhome.Turn(
+            prepared.distanceMeters, prepared.road, prepared.actionText, bend(icon), prepared.totalDistanceMeters, prepared.totalTimeSeconds,
+        )
         onNavigationUpdate?.let { publish ->
             val direction = when (prepared.turnSide) {
                 LegacySide.LEFT.number -> context.getString(R.string.night_overlay_left)
@@ -141,6 +149,20 @@ class AapNavigationHelper(
         ).forEach { target ->
             appContext.sendBroadcast(Intent(intent).setPackage(target))
         }
+    }
+
+    /** Degrees to the right that CarHome's arrow bends; null for a roundabout. */
+    private fun bend(icon: NightOverlayState.NavigationIcon?): Int? = when (icon) {
+        NightOverlayState.NavigationIcon.ROUNDABOUT -> null
+        NightOverlayState.NavigationIcon.TURN_LEFT -> -90
+        NightOverlayState.NavigationIcon.TURN_RIGHT -> 90
+        NightOverlayState.NavigationIcon.TURN_SHARP_LEFT -> -135
+        NightOverlayState.NavigationIcon.TURN_SHARP_RIGHT -> 135
+        NightOverlayState.NavigationIcon.U_TURN_LEFT -> -180
+        NightOverlayState.NavigationIcon.U_TURN_RIGHT -> 180
+        NightOverlayState.NavigationIcon.TURN_SLIGHT_LEFT, NightOverlayState.NavigationIcon.RAMP_LEFT, NightOverlayState.NavigationIcon.FORK_LEFT -> -40
+        NightOverlayState.NavigationIcon.TURN_SLIGHT_RIGHT, NightOverlayState.NavigationIcon.RAMP_RIGHT, NightOverlayState.NavigationIcon.FORK_RIGHT -> 40
+        else -> 0
     }
 
     fun showNotificationForSnapshot(snapshot: NavigationSnapshot, distanceMeters: Int?) {

@@ -724,6 +724,7 @@ class AapService : Service() {
         mediaMetadataDecodeJob?.cancel()
         mediaMetadataDecodeJob = null
         lastAaMediaMetadata = null
+        carHomeSong()
         cachedAaAlbumArtBitmap = null
         mediaNotification.cancel()
         applyPlaceholderMediaMetadata()
@@ -752,6 +753,7 @@ class AapService : Service() {
     private fun onAaMediaMetadataFromPhone(meta: MediaPlayback.MediaMetaData, session: AaPresentationSession) {
         if (!acceptPresentationSession(session)) return
         lastAaMediaMetadata = meta
+        carHomeSong()
         if (!shouldSyncAaMediaMetadata()) return
         // Avoid showing a previous track's art with new title/artist until decode finishes.
         cachedAaAlbumArtBitmap = null
@@ -769,10 +771,37 @@ class AapService : Service() {
         lastAaPlaybackPaused = MediaSessionStatePolicy.phonePaused(
             if (status.hasState()) status.state else null, lastAaPlaybackPaused,
         )
+        carHomeSong()
 
         if (!shouldSyncAaMediaMetadata()) return
         updateMediaSessionState(isPlayingFromStatus, lastAaPlaybackPaused)
         lastAaMediaMetadata?.let { updateMediaNotification(it) }
+    }
+
+    private var carHomeArt: Pair<MediaPlayback.MediaMetaData, Bitmap?>? = null
+
+    /** Shows the phone's song in CarHome, whatever the setting for the box's own media session says. */
+    private fun carHomeSong() {
+        val meta = lastAaMediaMetadata
+        if (meta == null) {
+            carHomeArt = null
+            app.carhome.Phone.song.value = null
+            return
+        }
+        fun show() {
+            if (lastAaMediaMetadata === meta) app.carhome.Phone.song.value =
+                app.carhome.Song(meta.song.trim(), meta.artist.trim(), lastAaPlaybackIsPlaying ?: true, carHomeArt?.takeIf { it.first === meta }?.second)
+        }
+        show()
+        if (carHomeArt?.first === meta || !meta.hasAlbumArt()) return
+        carHomeArt = meta to null
+        serviceScope.launch(Dispatchers.Default) {
+            val art = decodeAlbumArt(meta.albumArt.toByteArray())
+            withContext(Dispatchers.Main) {
+                if (lastAaMediaMetadata === meta) carHomeArt = meta to art
+                show()
+            }
+        }
     }
 
     private fun resolveIsPlayingFromStatus(status: MediaPlayback.MediaPlaybackStatus): Boolean {

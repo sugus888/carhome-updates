@@ -160,7 +160,27 @@ class MainActivity : BaseActivity() {
 
     private var userLeftDeliberately = false
 
+    /**
+     * CarHome is the only home screen. The service and its receivers raise this one from a dozen places
+     * (boot, Bluetooth, Wi-Fi, screen on, notifications), so all of them are sent on from here.
+     * Links and explicit commands still run.
+     */
+    private fun sendToCarHome(intent: Intent?): Boolean {
+        val command = intent?.action != null && intent.action != Intent.ACTION_MAIN
+        if (command || intent?.getBooleanExtra(EXTRA_SHOW_DRIVER_SELECTOR, false) == true) return false
+        AppLog.i("MainActivity: CarHome takes over (${intent?.getStringExtra(EXTRA_LAUNCH_SOURCE) ?: "no source"})")
+        val next = if (App.provide(this).commManager.isConnected) com.andrerinas.openheadunit.aap.AapProjectionActivity.intent(this)
+            else Intent(this, app.carhome.HomeActivity::class.java)
+        startActivity(next.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return true
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (sendToCarHome(intent)) {
+            super.onCreate(null)
+            finish()
+            return
+        }
         requestedOrientation = Settings(this).screenOrientation.androidOrientation
         super.onCreate(savedInstanceState)
         ProjectionRaiseGate.noteOurScreenInFront()
@@ -1148,6 +1168,7 @@ class MainActivity : BaseActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (sendToCarHome(intent)) return finish()
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
             // Like any launcher, Home leaves whatever inner screen was open (USB list, network
             // list, app drawer) for the home itself. The home then shows its first page.

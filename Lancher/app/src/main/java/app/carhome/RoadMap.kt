@@ -1,7 +1,6 @@
 package app.carhome
 
 import android.content.Context
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -130,29 +129,35 @@ fun RoadMap(drive: Drive, modifier: Modifier) {
     val squeeze = cos(Math.toRadians(from.first))
     fun east(v: Double) = ((v - from.second) * METRES_PER_DEGREE * squeeze).toFloat()
     fun south(v: Double) = ((from.first - v) * METRES_PER_DEGREE).toFloat()
-    val glide = tween<Float>(1000, easing = LinearEasing)
-    val x by key(from) { animateFloatAsState(east(lon), glide, label = "x") }
-    val y by key(from) { animateFloatAsState(south(lat), glide, label = "y") }
+    // Aim at where the car will be when the spring has caught up, so the arrow is not behind the car
+    val lead = drive.speedKmh / 3.6 * GLIDE_LAG_S
+    val way = Math.toRadians((drive.bearing ?: 0f).toDouble())
+    val x by key(from) { animateFloatAsState(east(lon) + (lead * sin(way)).toFloat(), Glide, label = "x") }
+    val y by key(from) { animateFloatAsState(south(lat) - (lead * cos(way)).toFloat(), Glide, label = "y") }
     var turn by remember { mutableFloatStateOf(drive.bearing ?: 0f) }
     LaunchedEffect(drive.bearing) { drive.bearing?.let { turn += shortTurn(turn, it) } }
-    val heading by animateFloatAsState(turn, glide, label = "heading")
+    val heading by animateFloatAsState(turn, Glide, label = "heading")
     // Faster looks further ahead
     val zoom by animateFloatAsState(if (drive.speedKmh > 80) 0.20f else if (drive.speedKmh > 45) 0.28f else 0.38f, tween(2500), label = "zoom")
 
     val p = colors
     val night = dark
-    val main = if (night) Color(0xFF8D939C) else Color.White
-    val minor = if (night) Color(0xFF565B64) else Color(0xFFA9B4C0)
-    val water = if (night) Color(0xFF1E3A5C) else Color(0xFF8DB4D8)
+    // Strong enough to read at a glance in sunlight: every bigger road has a dark edge, motorways their own colour
+    val land = if (night) Color(0xFF10141B) else Color(0xFFDFE5EA)
+    val edge = if (night) Color(0xFF05070A) else Color(0xFF7C8896)
+    val motorway = if (night) Color(0xFFFFB84D) else Color(0xFFF59A23)
+    val main = if (night) Color(0xFFF2F5F9) else Color.White
+    val minor = if (night) Color(0xFF9AA6B5) else Color(0xFF93A0AF)
+    val water = if (night) Color(0xFF2F6FB5) else Color(0xFF6FA8DC)
     val measurer = rememberTextMeasurer(48)
     Canvas(
         modifier.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithContent {
             drawContent()
-            drawRect(Brush.verticalGradient(0f to Color.Transparent, 0.34f to Color.Black, 0.8f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
-            drawRect(Brush.horizontalGradient(0f to Color(0x99000000), 0.2f to Color.Black, 0.62f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
-        }.graphicsLayer(rotationX = 34f, cameraDistance = 14f, transformOrigin = TransformOrigin(0.5f, 0.7f)),
+            drawRect(Brush.verticalGradient(0.12f to Color.Transparent, 0.32f to Color.Black, 0.86f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+            drawRect(Brush.horizontalGradient(0f to Color.Black, 0.6f to Color.Black, 0.86f to Color.Transparent), blendMode = BlendMode.DstIn)
+        }.graphicsLayer(rotationX = 34f, cameraDistance = 14f, transformOrigin = TransformOrigin(0.44f, 0.7f)),
     ) {
-        val car = Offset(size.width / 2, size.height * 0.66f)
+        val car = Offset(size.width * 0.44f, size.height * 0.66f)
         val s = zoom * density
         val reach = size.height / s
         val near = cells.filter { abs(east(it.lon) - x) < reach + 1100 && abs(south(it.lat) - y) < reach + 1100 }
@@ -161,12 +166,16 @@ fun RoadMap(drive: Drive, modifier: Modifier) {
                 translate(car.x, car.y); rotate(-heading, Offset.Zero); scale(s, s, Offset.Zero); translate(east(cell.lon) - x, south(cell.lat) - y)
             }) { drawPath(cell.roads[kind], color, style = Stroke(width * density / s, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
         }
-        roads(5, water, 5f)
-        roads(4, minor.copy(alpha = 0.55f), 1.6f)
-        roads(3, minor, 3f)
-        roads(2, main.copy(alpha = 0.7f), 4f)
-        roads(1, main.copy(alpha = 0.85f), 5.5f)
-        roads(0, main, 7.5f)
+        drawRect(land, Offset(-size.width, -size.height), size * 3f)
+        roads(5, water, 9f)
+        roads(4, minor.copy(alpha = 0.75f), 2.6f)
+        roads(3, minor, 4.5f)
+        roads(2, edge, 10f)
+        roads(1, edge, 12.5f)
+        roads(0, edge, 15f)
+        roads(2, main.copy(alpha = 0.85f), 6.5f)
+        roads(1, main, 9f)
+        roads(0, motorway, 11f)
 
         val a = Math.toRadians(-heading.toDouble())
         val placed = mutableListOf<Offset>()
@@ -176,16 +185,16 @@ fun RoadMap(drive: Drive, modifier: Modifier) {
                 val dx = (east(cell.lon) - x + at.x) * s
                 val dy = (south(cell.lat) - y + at.y) * s
                 val spot = car + Offset((dx * cos(a) - dy * sin(a)).toFloat(), (dx * sin(a) + dy * cos(a)).toFloat())
-                val inside = spot.x > size.width * 0.12f && spot.x < size.width * 0.75f && spot.y > size.height * 0.2f && spot.y < size.height * 0.92f
+                val inside = spot.x > size.width * 0.12f && spot.x < size.width * 0.66f && spot.y > size.height * 0.2f && spot.y < size.height * 0.92f
                 if (!inside || placed.size >= 6 || name in seen) return@forEach
                 if ((placed + car).any { abs(it.x - spot.x) < 150 * density && abs(it.y - spot.y) < 44 * density }) return@forEach
                 seen += name
                 placed += spot
-                label(measurer, name, spot, 19 * density, p.ink.copy(alpha = 0.8f), 500)
+                label(measurer, name, spot, 21 * density, p.ink, 700)
             }
         }
 
-        val u = density * 1.15f
+        val u = density * 1.5f
         val arrow = Path().apply { moveTo(car.x, car.y - 20 * u); lineTo(car.x + 14 * u, car.y + 15 * u); lineTo(car.x, car.y + 8 * u); lineTo(car.x - 14 * u, car.y + 15 * u); close() }
         drawCircle(Brush.radialGradient(listOf(p.accent.copy(alpha = 0.45f), Color.Transparent), car, 46 * u), 46 * u, car)
         drawPath(arrow, p.accent)

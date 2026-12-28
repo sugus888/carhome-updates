@@ -21,7 +21,7 @@ object Strip {
         private set
 
     @JvmStatic
-    fun init(c: Context, receiver: PhoneReceiver, openMap: (Context) -> Unit) {
+    fun init(c: Context, receiver: PhoneReceiver, openMap: (Context) -> Boolean) {
         Car.init(c)
         Launch.openMap = openMap
         Launch.receiver = receiver

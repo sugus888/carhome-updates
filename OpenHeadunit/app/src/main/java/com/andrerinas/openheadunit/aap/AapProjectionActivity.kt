@@ -675,9 +675,7 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
             }
             ProjectionColdOpenPolicy.Action.LEAVE -> {
                 AppLog.i("AapProjectionActivity: opened with no session and none on its way, going back to the home screen.")
-                startActivity(Intent(this, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                })
+                startActivity(Intent(this, app.carhome.HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 finish()
             }
         }
@@ -3317,6 +3315,13 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
             requestedOrientation = target
         }
         return true
+    }
+
+    /** The end of the session leads to CarHome's first page, not to whatever lies below. */
+    override fun finish() {
+        val seen = isForeground && !App.isPiPActive
+        super.finish()
+        if (seen) startActivity(Intent(this, app.carhome.HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     override fun onDestroy() {

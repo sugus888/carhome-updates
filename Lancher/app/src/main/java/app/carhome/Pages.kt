@@ -1,6 +1,5 @@
 package app.carhome
 
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -254,7 +253,7 @@ fun GaugePage(onTab: (Tab) -> Unit) = Box(Modifier.fillMaxSize()) {
                 Dial(Modifier.size(376.dp), -6f, 6f, 2f, drive.accel.toFloat(), signed(drive.accel), "ม./วิ²", "เร่ง / เบรก")
                 Dial(
                     Modifier.size(492.dp).tile(Color.Transparent, 246.dp) { limitOpen = true }, 0f, 180f, 20f,
-                    drive.speedKmh.toFloat(), if (drive.gps) "${drive.speedKmh.toInt()}" else "–", "กม./ชม.",
+                    speedTarget(drive), if (drive.gps) "${drive.speedKmh.roundToInt()}" else "–", "กม./ชม.",
                     limit?.let { if (it.estimated) "ราว ${it.kmh}" else "จำกัด ${it.kmh}" } ?: "ความเร็ว", red = limit?.kmh?.toFloat(), textColor = paceColor(colors.ink),
                 )
                 Compass(Modifier.size(376.dp), drive.bearing)
@@ -304,9 +303,8 @@ private fun RowScope.Small(label: String, value: Double?, unit: String, max: Flo
     }
 }
 
-/** GPS speaks once a second; gliding for just under that keeps the needle moving smoothly. */
 @Composable
-private fun needle(value: Float) = animateFloatAsState(value, tween(900, easing = LinearEasing), label = "needle")
+private fun needle(value: Float) = animateFloatAsState(value, Glide, label = "needle")
 
 private fun DrawScope.at(degrees: Float, radius: Float): Offset {
     val a = Math.toRadians(degrees.toDouble())

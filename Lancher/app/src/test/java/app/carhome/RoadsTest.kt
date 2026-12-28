@@ -88,4 +88,20 @@ class RoadsTest {
         assertEquals(listOf(5), map.lines(200).map { it.kind })
         listOf(1, 150, 900).forEach { assertTrue(map.lines(it).isEmpty()) }
     }
+
+    @Test fun ownSignHoldsOnlyOnItsRoad() {
+        val sign = Sign(lat, lon, 0, 90, 80)
+        assertEquals(sign, Sign.parse(sign.toCsv()))
+        assertEquals(sign, signHere(listOf(sign), lat + 0.02, lon, 10.0, 80))
+        assertNull("too far", signHere(listOf(sign), lat + 0.04, lon, 0.0, 80))
+        assertNull("other way", signHere(listOf(sign), lat, lon, 180.0, 80))
+        assertNull("the map says something new", signHere(listOf(sign), lat, lon, 0.0, 60))
+    }
+
+    @Test fun speedAimsAheadButStopsAtZero() {
+        assertEquals(0f, speedTarget(Drive(gps = true, speedKmh = 0.0, accel = 2.0)))
+        assertEquals(0f, speedTarget(Drive(gps = true, speedKmh = 3.0, accel = -4.0)))
+        assertEquals(51.8f, speedTarget(Drive(gps = true, speedKmh = 50.0, accel = 1.0)), 0.01f)
+        assertEquals(0f, speedTarget(Drive(gps = false, speedKmh = 50.0)))
+    }
 }

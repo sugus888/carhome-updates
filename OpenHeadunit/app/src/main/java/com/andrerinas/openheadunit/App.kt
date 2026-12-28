@@ -47,10 +47,10 @@ class App : Application(), Application.ActivityLifecycleCallbacks {
         super.onCreate()
         instance = this
         app.carhome.Strip.init(this, CarHomeReceiver(this)) { c ->
-            val connected = provide(c).commManager.isConnected
-            val screen = if (connected) com.andrerinas.openheadunit.aap.AapProjectionActivity.intent(c)
-                else Intent(c, com.andrerinas.openheadunit.main.MainActivity::class.java)
-            c.startActivity(screen.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            // Without a phone CarHome shows its own map page
+            provide(c).commManager.isConnected.also {
+                if (it) c.startActivity(com.andrerinas.openheadunit.aap.AapProjectionActivity.intent(c).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
         }
         registerActivityLifecycleCallbacks(this)
 

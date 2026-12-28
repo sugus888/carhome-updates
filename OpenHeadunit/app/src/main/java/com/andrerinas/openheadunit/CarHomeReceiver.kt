@@ -3,6 +3,7 @@ package com.andrerinas.openheadunit
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
+import app.carhome.Check
 import app.carhome.LinkState
 import app.carhome.PhoneReceiver
 import com.andrerinas.openheadunit.aap.AapService
@@ -18,9 +19,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 
 /** Lets CarHome's own screens wait for the phone, so nobody has to open the receiver's screen first. */
-class CarHomeReceiver(app: App) : PhoneReceiver {
+class CarHomeReceiver(private val owner: App) : PhoneReceiver {
     override val state by lazy {
-        combine(App.provide(app).commManager.connectionState, ConnectionStageTracker.stage) { link, stage ->
+        combine(App.provide(owner).commManager.connectionState, ConnectionStageTracker.stage) { link, stage ->
             when {
                 link is ConnectionState.TransportStarted -> LinkState.CONNECTED
                 link !is ConnectionState.Disconnected && link !is ConnectionState.Error -> LinkState.CONNECTING
@@ -30,6 +31,47 @@ class CarHomeReceiver(app: App) : PhoneReceiver {
             }
         }.stateIn(CoroutineScope(SupervisorJob() + Dispatchers.Main), SharingStarted.Eagerly, LinkState.OFF)
     }
+
+    override val step by lazy {
+        combine(App.provide(owner).commManager.connectionState, ConnectionStageTracker.stage) { link, stage ->
+            if (link is ConnectionState.TransportStarted) "ต่อมือถือแล้ว" else when (stage) {
+                null -> if (link is ConnectionState.Disconnected || link is ConnectionState.Error) "ยังไม่ได้เริ่มหามือถือ" else "กำลังเปิด Android Auto"
+                ConnectionStage.PREPARING_NETWORK, ConnectionStage.CREATING_NETWORK -> "กำลังเปิด Wi-Fi ของกล่อง"
+                ConnectionStage.ARMED, ConnectionStage.SEARCHING, ConnectionStage.WAITING_FOR_PHONE -> "รอมือถือทางบลูทูธ"
+                ConnectionStage.WAKING_PHONE -> "กำลังเรียกมือถือทางบลูทูธ"
+                ConnectionStage.PHONE_ANSWERED, ConnectionStage.SENDING_CREDENTIALS -> "เจอมือถือแล้ว กำลังส่ง Wi-Fi ให้"
+                ConnectionStage.PHONE_JOINING -> "มือถือกำลังเข้า Wi-Fi ของกล่อง"
+                ConnectionStage.USB_ATTACHED, ConnectionStage.USB_SWITCHING -> "กำลังต่อผ่านสาย USB"
+                ConnectionStage.CONNECTING, ConnectionStage.SECURING, ConnectionStage.STARTING_PROJECTION -> "กำลังเปิด Android Auto"
+            }
+        }.stateIn(CoroutineScope(SupervisorJob() + Dispatchers.Main), SharingStarted.Eagerly, "กำลังเตรียมระบบ")
+    }
+
+    @android.annotation.SuppressLint("MissingPermission") // without it the lists simply stay empty
+    override fun checks(c: Context): List<Check> {
+        val bluetooth = c.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter
+        val on = runCatching { bluetooth?.isEnabled }.getOrNull() == true
+        val phones = runCatching {
+            bluetooth?.bondedDevices.orEmpty().filter { it.bluetoothClass?.majorDeviceClass == android.bluetooth.BluetoothClass.Device.Major.PHONE }.map { it.name ?: "มือถือ" }
+        }.getOrDefault(emptyList())
+        val wifi = c.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)?.isWifiEnabled == true
+        return listOf(
+            Check("บลูทูธของกล่อง", if (on) "เปิดอยู่" else "ปิดอยู่ แตะเพื่อเปิด", on, android.provider.Settings.ACTION_BLUETOOTH_SETTINGS),
+            Check("มือถือที่จับคู่ไว้", phones.joinToString().ifEmpty { "ยังไม่มี แตะเพื่อจับคู่" }, phones.isNotEmpty(), android.provider.Settings.ACTION_BLUETOOTH_SETTINGS),
+            Check("Wi-Fi ของกล่อง", if (wifi) "เปิดอยู่" else "ปิดอยู่ แตะเพื่อเปิด", wifi, android.provider.Settings.ACTION_WIFI_SETTINGS),
+        )
+    }
+
+    override fun key(code: Int): Boolean {
+        val phone = App.provide(owner).commManager
+        if (phone.connectionState.value !is ConnectionState.TransportStarted) return false
+        phone.sendKey(code, true, null, "carhome")
+        phone.sendKey(code, false, null, "carhome")
+        return true
+    }
+
+    override fun settings(c: Context) =
+        c.startActivity(Intent(c, com.andrerinas.openheadunit.main.SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 
     override fun missing(c: Context) = AppPermissions.missingNormalPermissions(c)
 

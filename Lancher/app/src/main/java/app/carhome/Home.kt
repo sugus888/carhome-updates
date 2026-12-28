@@ -31,7 +31,7 @@ import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-enum class Page { HOME, MAP, VIDEO, TRIP, GAUGE, APPS, SETTINGS, PICK, CAR, REST }
+enum class Page { HOME, MAP, VIDEO, TRIP, GAUGE, APPS, SETTINGS, PICK, CAR, REST, LINK }
 
 fun Activity.fullScreen() {
     if (Build.VERSION.SDK_INT >= 30) {
@@ -81,7 +81,8 @@ class HomeActivity : ComponentActivity() {
                 when (page) {
                     Page.MAP -> BesidePage(web, Side.MAP)
                     Page.VIDEO -> BesidePage(web, Side.VIDEO)
-                    Page.HOME -> HomePage(visit) { page = it }
+                    Page.LINK -> LinkPage { page = Page.HOME }
+                    Page.HOME -> HomePage(web, visit) { page = it }
                     Page.TRIP -> TripPage(tab)
                     Page.GAUGE -> GaugePage(tab)
                     Page.APPS -> AppsPage("แอปทั้งหมด", visit, back = { page = Page.HOME }, settings = { page = Page.SETTINGS }) { Launch.app(this, it) }
@@ -137,8 +138,14 @@ class HomeActivity : ComponentActivity() {
         visit++
     }
 
-    override fun onPause() {
-        super.onPause()
+    override fun onStart() {
+        super.onStart()
+        Intro.arrive()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        Intro.leave()
     }
 
     override fun onWindowFocusChanged(focus: Boolean) {
@@ -162,7 +169,7 @@ private fun loadApps(c: Context): List<AppInfo> {
 }
 
 @Composable
-private fun Header(title: String, back: () -> Unit, extra: @Composable RowScope.() -> Unit = {}) =
+fun Header(title: String, back: () -> Unit, extra: @Composable RowScope.() -> Unit = {}) =
     Row(Modifier.fillMaxWidth().height(72.dp), Arrangement.spacedBy(20.dp), Alignment.CenterVertically) {
         Box(Modifier.size(72.dp).tile(colors.card, onClick = back), Alignment.Center) { Icon(R.drawable.ic_arrow_left, 38, colors.ink, "กลับ") }
         T(title, 32, Modifier.weight(1f), weight = 600)
@@ -246,7 +253,12 @@ private fun SettingsPage(visit: Int, askPermissions: () -> Unit, back: () -> Uni
             )
             row(
                 "ความจุถังน้ำมัน" to "${config.tankLitres} ลิตร", { tankOpen = true },
-                "เสียงเตือนกล้อง" to yes(config.cameraSound), { Car.edit { it.copy(cameraSound = !it.cameraSound) } },
+                "เสียงเตือนกล้อง" to if (!config.cameraSound) "ปิด" else if (config.cameraVoice) "ติ๊ดและเสียงพูด" else "ติ๊ดอย่างเดียว",
+                { Car.edit { if (!it.cameraSound) it.copy(cameraSound = true, cameraVoice = true) else if (it.cameraVoice) it.copy(cameraVoice = false) else it.copy(cameraSound = false) } },
+            )
+            row(
+                "ทดสอบเตือนกล้อง" to "แตะเพื่อลอง", { if (DriveService.demo()) back() else askPermissions() },
+                "เชื่อมต่อมือถือ" to "ดูขั้นตอน", { Launch.page(c, Page.LINK) },
             )
             row(
                 "รุ่น ${Updates.version(c)}" to when (update) {
@@ -264,6 +276,8 @@ private fun SettingsPage(visit: Int, askPermissions: () -> Unit, back: () -> Uni
                     Launch.start(c, Intent().setComponent(ComponentName(app.packageName, app.name)), "เปิดไม่ได้")
                 })
             }
+            item {
+                T("ชื่อเพลงจากมือถือขึ้นเองเมื่อต่อ Android Auto ส่วนเพลงที่เล่นในกล่องต้องอนุญาตที่แถวแสดงชื่อเพลง", 18, color = colors.sub) }
             item {
                 T("ข้อมูลถนนและกล้อง © OpenStreetMap contributors (ODbL)", 18, color = colors.sub)
             }

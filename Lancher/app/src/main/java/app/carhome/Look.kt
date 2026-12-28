@@ -70,24 +70,26 @@ private fun Swatches(title: String, paints: List<Paint>, now: Paint, pick: (Pain
     }
 }
 
-/** Says that the phone is awaited; gone once it is there. A tap tries again. */
+/** Says how far the phone is with connecting. A tap shows the steps. */
 @Composable
-fun LinkChip(modifier: Modifier) {
+fun LinkChip(modifier: Modifier, onClick: () -> Unit) {
     val receiver = Launch.receiver ?: return
-    val c = LocalContext.current
     val text = when (receiver.state.collectAsState().value) {
-        LinkState.CONNECTED -> return
-        LinkState.CONNECTING -> "กำลังเชื่อมต่อมือถือ"
-        LinkState.WAITING -> "รอมือถือเชื่อมต่อ"
+        LinkState.CONNECTED -> "ต่อมือถือแล้ว"
+        LinkState.CONNECTING, LinkState.WAITING -> receiver.step.collectAsState().value
         LinkState.OFF -> "แตะเพื่อเชื่อมต่อมือถือ"
     }
-    Row(
-        modifier.height(56.dp).tile(colors.card.copy(alpha = 0.85f), 28.dp) { receiver.listen(c, again = true) }.padding(horizontal = 22.dp),
-        Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
-    ) {
-        Icon(R.drawable.ic_device_mobile, 26)
-        T(text, 20, weight = 500)
-    }
+    Chip(R.drawable.ic_device_mobile, text, modifier, onClick = onClick)
+}
+
+@Composable
+fun Chip(icon: Int, text: String, modifier: Modifier = Modifier, on: Boolean = false, onClick: () -> Unit) = Row(
+    modifier.height(56.dp).tile(if (on) colors.accent else colors.card.copy(alpha = 0.92f), 28.dp, onClick).padding(horizontal = 20.dp),
+    Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+) {
+    val ink = if (on) colors.onAccent else colors.ink
+    Icon(icon, 26, if (on) ink else colors.accent)
+    T(text, 20, color = ink, weight = 500)
 }
 
 /** A dark screen with only the time and, on the move, the speed. */

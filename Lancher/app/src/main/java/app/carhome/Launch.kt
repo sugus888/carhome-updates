@@ -11,6 +11,18 @@ enum class LinkState { OFF, WAITING, CONNECTING, CONNECTED }
 interface PhoneReceiver {
     val state: StateFlow<LinkState>
 
+    /** What it is doing right now, in words. */
+    val step: StateFlow<String>
+
+    /** What a wireless connection needs, in the order it is used. */
+    fun checks(c: Context): List<Check>
+
+    /** Sends a media key to the phone. False when no phone takes it. */
+    fun key(code: Int): Boolean
+
+    /** The receiver's own settings. */
+    fun settings(c: Context)
+
     /** Permissions still missing for finding the phone. */
     fun missing(c: Context): List<String>
 
@@ -20,8 +32,8 @@ interface PhoneReceiver {
 
 /** Everything that opens another app or screen. */
 object Launch {
-    /** Set when this app is also the Android Auto screen: the map page is then the phone's own map. */
-    var openMap: ((Context) -> Unit)? = null
+    /** Set when this app is also the Android Auto screen: shows the phone's own map, or answers false without a phone. */
+    var openMap: ((Context) -> Boolean)? = null
     var receiver: PhoneReceiver? = null
 
     fun start(c: Context, intent: Intent, failed: String): Boolean = try {
@@ -42,7 +54,7 @@ object Launch {
     }
 
     fun page(c: Context, page: Page, slot: Slot? = null) {
-        openMap?.let { if (page == Page.MAP) return it(c) }
+        if (page == Page.MAP && openMap?.invoke(c) == true) return
         start(c, Intent(c, HomeActivity::class.java).putExtra("page", page.name).putExtra("slot", slot?.name), "เปิดหน้าไม่ได้")
     }
 

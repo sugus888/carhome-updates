@@ -12,6 +12,9 @@
 
     <queries>
         <intent>
+            <action android:name="android.intent.action.TTS_SERVICE"/>
+        </intent>
+        <intent>
             <action android:name="android.intent.action.MAIN"/>
             <category android:name="android.intent.category.LAUNCHER"/>
         </intent>
@@ -29,6 +32,7 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode"
             android:exported="true"
             android:launchMode="singleTask"
+            android:taskAffinity="app.carhome.home"
             android:icon="@drawable/app_icon"
             android:label="Car Home"
             android:theme="@android:style/Theme.Material.NoActionBar">

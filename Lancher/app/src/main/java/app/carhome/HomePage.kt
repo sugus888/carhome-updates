@@ -4,7 +4,6 @@ import android.content.Context
 import android.media.AudioManager
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -33,8 +32,10 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
@@ -141,7 +142,7 @@ val dark @Composable get() = colors.bg == Color.Black
 
 /** The first page, which needs no phone and no internet: map on the left, the car in its lane, the speed on the right. */
 @Composable
-fun HomePage(visit: Int, onPage: (Page) -> Unit) = Box(Modifier.fillMaxSize()) {
+fun HomePage(web: WebPages, visit: Int, onPage: (Page) -> Unit) = Box(Modifier.fillMaxSize()) {
     val c = LocalContext.current
     val drive by Car.drive.collectAsState()
     val config by Car.config.collectAsState()
@@ -155,10 +156,12 @@ fun HomePage(visit: Int, onPage: (Page) -> Unit) = Box(Modifier.fillMaxSize()) {
     }
     var limitOpen by remember { mutableStateOf(false) }
     var lookOpen by remember { mutableStateOf(false) }
+    val speed = smoothSpeed(drive)
     KeepWeatherFresh(drive.gps)
 
-    Road(tone, drive.speedKmh)
-    RoadMap(drive, Modifier.width(500.dp).height(600.dp))
+    Road(tone, speed, drive.accel)
+    if (config.traffic) TrafficMap(web, drive, Modifier.padding(start = 22.dp, top = 146.dp).size(404.dp, 356.dp))
+    else RoadMap(drive, Modifier.width(560.dp).height(600.dp))
 
     val now = clock()
     Column(Modifier.padding(38.dp, 28.dp)) {
@@ -166,19 +169,22 @@ fun HomePage(visit: Int, onPage: (Page) -> Unit) = Box(Modifier.fillMaxSize()) {
         T("วัน${Weekdays[now.dayOfWeek.value - 1]} ${now.dayOfMonth} ${Months[now.monthValue - 1]}", 20, Modifier.padding(top = 2.dp), colors.sub)
     }
     Column(Modifier.align(Alignment.TopCenter).padding(top = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Big(if (drive.gps) drive.speedKmh.toInt().toString() else "–", 112, 500)
+        SpeedNumber(speed, drive.gps, 112, 500)
         T(if (drive.gps) "กม./ชม." else "กำลังหา GPS", 19, color = colors.sub)
         Box(Modifier.padding(top = 8.dp).size(300.dp, 2.dp).background(Brush.horizontalGradient(listOf(Color.Transparent, colors.sub, Color.Transparent))))
     }
-    Box(Modifier.padding(442.dp, 196.dp)) { LimitSign(limit, config.limitKmh != null) { limitOpen = true } }
-    SpeedGauge(drive, limit, tone, Modifier.align(Alignment.TopEnd).padding(28.dp, 44.dp).size(400.dp, 330.dp)) { onPage(Page.TRIP) }
-    WeatherLine(Modifier.align(Alignment.TopEnd).padding(38.dp, 400.dp))
-    Box(Modifier.align(Alignment.TopEnd).padding(38.dp, 446.dp)) { Warning(drive, pace == Pace.AT || pace == Pace.OVER) }
+    Box(Modifier.padding(442.dp, 196.dp)) { LimitSign(limit) { limitOpen = true } }
+    SpeedGauge(drive, speed, limit, tone, Modifier.align(Alignment.TopEnd).padding(28.dp, 34.dp).size(400.dp, 356.dp)) { onPage(Page.TRIP) }
+    // Only from the top: the same padding below as well would leave no height at all
+    WeatherLine(Modifier.align(Alignment.TopEnd).padding(top = 404.dp, end = 38.dp))
+    Box(Modifier.align(Alignment.TopEnd).padding(top = 438.dp, end = 38.dp)) { Warning(drive, pace == Pace.AT || pace == Pace.OVER) }
 
     Row(Modifier.align(Alignment.BottomStart).padding(18.dp, 146.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         Box(Modifier.size(68.dp).tile(Color.Transparent) { lookOpen = true }, Alignment.Center) { Icon(R.drawable.ic_adjustments, 30, colors.ink, "ปรับแต่งหน้าจอ") }
-        LinkChip(Modifier)
+        LinkChip(Modifier) { onPage(Page.LINK) }
+        Chip(R.drawable.ic_road, "จราจร", on = config.traffic) { Car.edit { it.copy(traffic = !it.traffic) } }
     }
+    Phone.turn.collectAsState().value?.let { TurnCard(it, Modifier.align(Alignment.TopCenter).padding(top = 168.dp).width(400.dp)) }
     // Over the road, where it is seen at once; it is only there while parked
     UpdateChip(drive.speedKmh <= 0, Modifier.align(Alignment.BottomCenter).padding(bottom = 146.dp))
     Row(Modifier.align(Alignment.BottomEnd).padding(18.dp, 146.dp)) {
@@ -192,7 +198,7 @@ fun HomePage(visit: Int, onPage: (Page) -> Unit) = Box(Modifier.fillMaxSize()) {
         Box(Modifier.size(68.dp).tile(Color.Transparent) { showVolume(c) }, Alignment.Center) { Icon(R.drawable.ic_volume, 30, colors.ink, "ระดับเสียง") }
     }
 
-    Dock(visit, onPage, Modifier.align(Alignment.BottomCenter).padding(22.dp, 18.dp))
+    Dock(visit, onPage, Modifier.align(Alignment.BottomCenter).graphicsLayer { translationY = (1 - Intro.ramp(0.45f, 0.7f)) * size.height * 1.3f }.padding(22.dp, 18.dp))
     if (limitOpen) {
         BackHandler { limitOpen = false }
         LimitSheet(4) { limitOpen = false }
@@ -201,6 +207,7 @@ fun HomePage(visit: Int, onPage: (Page) -> Unit) = Box(Modifier.fillMaxSize()) {
         BackHandler { lookOpen = false }
         LookSheet({ onPage(Page.SETTINGS) }) { lookOpen = false }
     }
+    IntroCover()
 }
 
 fun showVolume(c: Context) =
@@ -254,7 +261,7 @@ fun BoxScope.Stage(tone: Color, driving: Boolean, bearing: Float?, middle: Float
     // Keep turning the short way round when passing north
     var turn by remember { mutableFloatStateOf(bearing ?: 0f) }
     LaunchedEffect(bearing) { if (bearing != null) turn += shortTurn(turn, bearing) }
-    val heading by animateFloatAsState(turn, tween(900, easing = LinearEasing), label = "ring")
+    val heading by animateFloatAsState(turn, Glide, label = "ring")
 
     Image(
         painterResource(if (night) config.backdrop.night else config.backdrop.day), null,
@@ -334,17 +341,23 @@ private fun Warning(drive: Drive, fast: Boolean) {
         ) {
             Icon(R.drawable.ic_device_cctv, 28)
             T(WATCHED_ROAD, 19, weight = 500)
+        } else drive.nearestCameraM?.let {
+            // Without this nobody could tell a quiet road from a broken warning
+            Row(Modifier.height(56.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                Icon(R.drawable.ic_device_cctv, 24, colors.sub)
+                T("กล้องใกล้สุด ${distance(it.toInt())}", 19, color = colors.sub, weight = 500)
+            }
         }
         return
     }
     val ink = if (!fast && dark) Color(0xFF201A00) else Color.White
     Row(
-        Modifier.width(262.dp).tile(if (fast) AlertRed else colors.near).padding(16.dp, 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+        Modifier.width(262.dp).tile(if (fast) AlertRed else colors.near).padding(16.dp, 5.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
     ) {
         Icon(camera.icon, 38, ink)
         Column {
-            T(if (camera.camera.mobile) "จุดตั้งด่านลอย" else if (camera.camera.confirmed) "กล้องจับความเร็ว" else "อาจมีกล้อง", 17, color = ink, weight = 500)
-            T("อีก ${(camera.metres / 50).roundToInt() * 50} ม.", 30, color = ink, weight = 600)
+            T(camera.kind, 18, color = ink, weight = 500)
+            T(if (camera.rounded == 0) "ตรงนี้" else "อีก ${camera.rounded} ม.", 30, color = ink, weight = 600)
         }
     }
 }
@@ -354,7 +367,7 @@ private val lately = mutableStateListOf<Float>()
 
 /** An arc from 0 at the lower right round to 170 at the upper left, with the last minute drawn inside it. */
 @Composable
-private fun SpeedGauge(drive: Drive, limit: Limit?, tone: Color, modifier: Modifier, onClick: () -> Unit) {
+private fun SpeedGauge(drive: Drive, speed: State<Float>, limit: Limit?, tone: Color, modifier: Modifier, onClick: () -> Unit) {
     LaunchedEffect(Unit) {
         while (true) {
             lately += Car.drive.value.let { if (it.gps) it.speedKmh.toFloat() else 0f }
@@ -362,49 +375,67 @@ private fun SpeedGauge(drive: Drive, limit: Limit?, tone: Color, modifier: Modif
             delay(1000)
         }
     }
-    val at by animateFloatAsState(if (drive.gps) drive.speedKmh.toFloat().coerceIn(0f, BAR_MAX.toFloat()) else 0f, tween(900, easing = LinearEasing), label = "arc")
+    val push by animateFloatAsState((drive.accel / 4).coerceIn(-1.0, 1.0).toFloat(), Glide, label = "push")
     val measurer = rememberTextMeasurer(16)
     val p = colors
-    val line = colors.ink.copy(alpha = 0.55f)
+    val line = colors.ink.copy(alpha = 0.9f)
+    val best = drive.trip.maxKmh.roundToInt().coerceAtMost(BAR_MAX)
     Canvas(modifier.tile(Color.Transparent, 40.dp, onClick)) {
         val px = density
+        val at = speed.value.coerceIn(0f, BAR_MAX.toFloat())
         withTransform({ scale(px, px, Offset.Zero) }) {
             val middle = Offset(210f, 172f)
             val r = 134f
             fun angle(v: Float) = 50 - v / BAR_MAX * 195
             fun spot(v: Float, far: Float) = Math.toRadians(angle(v).toDouble()).let { middle + Offset(cos(it).toFloat(), sin(it).toFloat()) * far }
             val box = Size(2 * r, 2 * r)
-            drawArc(line, 50f, -195f, false, middle - Offset(r, r), box, style = Stroke(2f))
+            drawArc(line, 50f, -195f, false, middle - Offset(r, r), box, style = Stroke(4f))
             // The filled part lies just inside the line
-            val q = r - 8
-            if (at > 0.5f) drawArc(tone, 50f, angle(at) - 50, false, middle - Offset(q, q), Size(2 * q, 2 * q), style = Stroke(11f))
+            val q = r - 12
+            drawArc(p.ink.copy(alpha = 0.16f), 50f, -195f, false, middle - Offset(q, q), Size(2 * q, 2 * q), style = Stroke(17f))
+            if (at > 0.5f) drawArc(tone, 50f, angle(at) - 50, false, middle - Offset(q, q), Size(2 * q, 2 * q), style = Stroke(17f))
             for (v in listOf(0, 60, 120, BAR_MAX)) {
-                drawLine(line, spot(v.toFloat(), r - 4), spot(v.toFloat(), r + 5), 2f)
-                if (limit == null || abs(v - limit.kmh) > 12) label(measurer, "$v", spot(v.toFloat(), r + 24), 20f, p.sub, 400)
+                drawLine(line, spot(v.toFloat(), r - 5), spot(v.toFloat(), r + 7), 3.5f)
+                if ((limit == null || abs(v - limit.kmh) > 12) && (best < 5 || abs(v - best) > 12)) label(measurer, "$v", spot(v.toFloat(), r + 25), 21f, p.ink, 500)
+            }
+            // The highest speed of this trip, left standing like the hand of a maximum thermometer
+            if (best >= 5) {
+                drawLine(p.near, spot(best.toFloat(), r - 22), spot(best.toFloat(), r + 9), 6f, StrokeCap.Round)
+                // Beside the limit there is no room outside the line
+                val crowded = limit != null && abs(best - limit.kmh) <= 12
+                label(measurer, "$best", spot(best.toFloat(), if (crowded) r - 40 else r + 27), 21f, p.near, 700)
             }
             if (limit != null) {
-                drawLine(SignRed, spot(limit.kmh.toFloat(), r - 14), spot(limit.kmh.toFloat(), r + 7), 4f, StrokeCap.Round)
-                label(measurer, "${limit.kmh}", spot(limit.kmh.toFloat(), r + 25), 21f, p.ink, 600)
+                drawLine(SignRed, spot(limit.kmh.toFloat(), r - 22), spot(limit.kmh.toFloat(), r + 9), 6f, StrokeCap.Round)
+                label(measurer, "${limit.kmh}", spot(limit.kmh.toFloat(), r + 27), 23f, p.ink, 700)
             }
 
             // Speed over the last minute, 0 at the bottom, ending in a ring at the present
             val left = 62f
             val right = 296f
-            val floor = 190f
-            fun point(i: Int) = Offset(right - (lately.size - 1 - i) * (right - left) / 59, floor - lately[i].coerceAtMost(BAR_MAX.toFloat()) / BAR_MAX * 92)
-            drawLine(line.copy(alpha = 0.35f), Offset(left, floor), Offset(right, floor), 1.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 5f)))
+            val floor = 178f
+            fun point(i: Int) = Offset(right - (lately.size - 1 - i) * (right - left) / 59, floor - lately[i].coerceAtMost(BAR_MAX.toFloat()) / BAR_MAX * 74)
+            drawLine(line.copy(alpha = 0.6f), Offset(left, floor), Offset(right, floor), 2.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 5f)))
             if (lately.size > 1) {
                 val wave = Path().apply { for (i in lately.indices) point(i).let { if (i == 0) moveTo(it.x, it.y) else lineTo(it.x, it.y) } }
                 val under = Path().apply { addPath(wave); lineTo(right, floor); lineTo(point(0).x, floor); close() }
-                drawPath(under, Brush.verticalGradient(listOf(tone.copy(alpha = 0.35f), tone.copy(alpha = 0.02f)), floor - 92, floor))
-                drawPath(wave, tone, style = Stroke(2.6f, join = StrokeJoin.Round))
+                drawPath(under, Brush.verticalGradient(listOf(tone.copy(alpha = 0.5f), tone.copy(alpha = 0.05f)), floor - 74, floor))
+                drawPath(wave, tone, style = Stroke(4.5f, join = StrokeJoin.Round))
             }
             if (lately.isNotEmpty()) point(lately.size - 1).let { drawCircle(p.bg, 6f, it); drawCircle(p.ink, 6f, it, style = Stroke(2.4f)) }
 
             val trip = drive.trip
-            label(measurer, "เฉลี่ย กม./ชม.", Offset(middle.x, 216f), 19f, p.sub, 400)
-            label(measurer, if (trip.movingMs < 1000) "–" else "${trip.averageKmh.roundToInt()}", Offset(middle.x, 246f), 32f, p.ink, 600)
-            label(measurer, "%.1f กม.  ${if (trip.movingMs >= 3_600_000) hoursMinutes(trip.movingMs) + " ชม." else "${trip.movingMs / 60_000} นาที"}".format(trip.distanceM / 1000), Offset(middle.x, 308f), 19f, p.sub, 400)
+            for ((x, name, value) in listOf(
+                Triple(middle.x - 62, "เฉลี่ย", if (trip.movingMs < 1000) null else trip.averageKmh.roundToInt()),
+                Triple(middle.x + 62, "สูงสุด", best.takeIf { it >= 5 }),
+            )) {
+                label(measurer, name, Offset(x, 204f), 20f, p.sub, 500)
+                label(measurer, value?.toString() ?: "–", Offset(x, 234f), 34f, if (name == "สูงสุด") p.near else p.ink, 700)
+            }
+            accelBar(push, Offset(middle.x - 115, 268f), Size(230f, 15f), p.ink.copy(alpha = 0.22f), tone, p.ink)
+            label(measurer, "เบรก", Offset(middle.x - 62, 300f), 19f, if (push < -0.05f) SignRed else p.sub, 600)
+            label(measurer, "เร่ง", Offset(middle.x + 62, 300f), 19f, if (push > 0.05f) tone else p.sub, 600)
+            label(measurer, "%.1f กม.  ${if (trip.movingMs >= 3_600_000) hoursMinutes(trip.movingMs) + " ชม." else "${trip.movingMs / 60_000} นาที"}".format(trip.distanceM / 1000), Offset(middle.x, 331f), 21f, p.ink, 500)
         }
     }
 }
@@ -423,16 +454,15 @@ private fun road(side: Float, ahead: Float): Offset {
 
 /** The car from behind on a road that moves with it. The lanes are only for looks: nothing here sees the real ones. */
 @Composable
-private fun BoxScope.Road(tone: Color, speedKmh: Double) {
+private fun BoxScope.Road(tone: Color, speed: State<Float>, accel: Double) {
     val night = dark
     val p = colors
-    val config by Car.config.collectAsState()
-    val speed by rememberUpdatedState(speedKmh)
     var gone by remember { mutableFloatStateOf(0f) }
-    if (speedKmh > 0) LaunchedEffect(Unit) {
+    val moving by remember { derivedStateOf { !Intro.playing && speed.value > 0.5f } }
+    if (moving) LaunchedEffect(Unit) {
         var last = withFrameNanos { it }
         while (true) withFrameNanos {
-            gone = (gone + (it - last) / 1e9f * speed.toFloat() / 3.6f) % 12
+            gone = (gone + (it - last) / 1e9f * speed.value / 3.6f) % 12
             last = it
         }
     }
@@ -466,10 +496,34 @@ private fun BoxScope.Road(tone: Color, speedKmh: Double) {
             }
         }
     }
+    CarBehind(if (night) 0.8f else 0.6f)
+    val brake = animateFloatAsState(if (accel < -0.6) 1f else 0f, tween(220), label = "brake")
+    Canvas(Modifier.fillMaxSize()) { tailLights(brake.value) }
+}
+
+@Composable
+fun BoxScope.CarBehind(glow: Float) {
+    val config by Car.config.collectAsState()
     val picture = Modifier.align(Alignment.Center).offset(y = (ROAD_MIDDLE - 360).dp).size(VIEW.dp, (VIEW * 0.7f).dp)
-    Image(painterResource(R.drawable.glow_behind), null, picture, contentScale = ContentScale.FillBounds, alpha = if (night) 0.8f else 0.6f, colorFilter = ColorFilter.tint(config.glow.of(night)))
+    Image(painterResource(R.drawable.glow_behind), null, picture, contentScale = ContentScale.FillBounds, alpha = glow, colorFilter = ColorFilter.tint(config.glow.of(dark)))
     Image(painterResource(R.drawable.car_behind), "รถของฉัน", picture, contentScale = ContentScale.FillBounds)
 }
+
+/** Lights up the rear lamps of [CarBehind]; places measured in the picture. */
+fun DrawScope.tailLights(power: Float) {
+    if (power <= 0f) return
+    fun at(x: Float, y: Float) = center + Offset((x - 0.5f) * VIEW, (y - 0.5f) * VIEW * 0.7f + ROAD_MIDDLE - 360) * density
+    for ((spot, far) in listOf(at(0.408f, 0.597f) to 62f, at(0.592f, 0.597f) to 62f, at(0.5f, 0.481f) to 26f)) {
+        val r = far * density
+        withTransform({ scale(1f, 0.62f, spot) }) {
+            drawCircle(Brush.radialGradient(0f to Color(0xFFFF5A40).copy(alpha = 0.95f * power), 0.3f to Color(0xFFFF1E10).copy(alpha = 0.55f * power), 1f to Color(0x00FF1E10), center = spot, radius = r), r, spot)
+        }
+    }
+}
+
+/** Widely spaced capitals, for the name of the car. */
+@Composable
+fun Wide(text: String, size: Int) = BasicText(text, maxLines = 1, style = TextStyle(color = colors.ink, fontSize = size.sp, fontWeight = FontWeight(300), fontFamily = Anuphan, letterSpacing = 10.sp))
 
 private const val ROAD_MIDDLE = 396f
 
@@ -511,7 +565,7 @@ private fun DockKey(icon: Int, text: String, color: Color, onClick: () -> Unit) 
 @Composable
 private fun MusicBox(visit: Int, modifier: Modifier) {
     val c = LocalContext.current
-    val song = MediaAccess.song.collectAsState().value?.takeIf { it.playing || it.title.isNotEmpty() }
+    val song = MediaAccess.nowPlaying()
     val allowed = remember(visit) { MediaAccess.allowed(c) }
     val youtube = { go(c, Tab.VIDEO) }
     Row(modifier.tile(if (dark) Color(0xFF0A0E15) else colors.bg).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -519,6 +573,7 @@ private fun MusicBox(visit: Int, modifier: Modifier) {
             Modifier.weight(1f).fillMaxHeight().let { if (song?.playing == true) it else it.clickable(onClick = youtube) },
             Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
         ) {
+            song?.art?.let { Image(it.asImageBitmap(), null, Modifier.size(70.dp).tile(Color.Transparent, 12.dp), contentScale = ContentScale.Crop) }
             if (song == null) Box(Modifier.size(60.dp).tile(Color.White, 14.dp), Alignment.Center) { Icon(R.drawable.ic_youtube_solid, 46, Color(0xFFFF0000)) }
             Column {
                 T(song?.title?.ifEmpty { "กำลังเล่นเพลง" } ?: "YouTube", 23)
