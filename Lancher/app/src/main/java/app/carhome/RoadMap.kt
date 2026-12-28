@@ -1,0 +1,194 @@
+package app.carhome
+
+import android.content.Context
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.rememberTextMeasurer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.channels.FileChannel
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.sin
+
+/** A road or river inside one cell; x and y take turns, in 1e-5 degrees from the middle of the cell. */
+class MapLine(val kind: Int, val name: String, val points: ShortArray)
+
+/** Reads map.bin; tools/build_map.py describes the format. */
+class MapFile(buffer: ByteBuffer) {
+    private val b = buffer.order(ByteOrder.LITTLE_ENDIAN)
+    private val cells = b.getInt(0)
+
+    fun lines(key: Int): List<MapLine> {
+        var low = 0
+        var high = cells - 1
+        while (low < high) {
+            val mid = (low + high) / 2
+            if (b.getInt(4 + mid * 8) < key) low = mid + 1 else high = mid
+        }
+        if (cells == 0 || b.getInt(4 + low * 8) != key) return emptyList()
+        var at = b.getInt(8 + low * 8)
+        // After the last cell comes the end of the file, where a next key would be
+        val end = b.getInt(if (low == cells - 1) 4 + cells * 8 else 16 + low * 8)
+        return buildList {
+            while (at < end) {
+                val kind = b.get(at).toInt()
+                val count = b.get(at + 1).toInt() and 255
+                val length = b.get(at + 2).toInt() and 255
+                val name = ByteArray(length) { b.get(at + 3 + it) }.decodeToString()
+                at += 3 + length
+                add(MapLine(kind, name, ShortArray(count * 2) { b.getShort(at + it * 2) }))
+                at += count * 4
+            }
+        }
+    }
+
+    companion object {
+        const val CELL = 0.02
+        const val LAT0 = 5.0
+        const val LON0 = 97.0
+        const val KINDS = 6
+
+        @Volatile private var opened: MapFile? = null
+
+        /** Mapped, not read: only the cells on screen are ever loaded. Null when the file is missing. */
+        fun open(c: Context): MapFile? = opened ?: runCatching {
+            c.applicationContext.assets.openFd("map.bin").use { f ->
+                f.createInputStream().use { MapFile(it.channel.map(FileChannel.MapMode.READ_ONLY, f.startOffset, f.length)) }
+            }
+        }.getOrNull()?.also { opened = it }
+    }
+}
+
+private const val METRES_PER_DEGREE = 111_195.0
+
+/** One cell ready to draw, in metres from its own middle with south down. */
+private class MapCell(val lat: Double, val lon: Double, val roads: List<Path>, val names: List<Pair<String, Offset>>)
+
+private fun loadCell(file: MapFile, cy: Int, cx: Int): MapCell {
+    val lat = MapFile.LAT0 + (cy + 0.5) * MapFile.CELL
+    val lon = MapFile.LON0 + (cx + 0.5) * MapFile.CELL
+    val my = (METRES_PER_DEGREE / 1e5).toFloat()
+    val mx = my * cos(Math.toRadians(lat)).toFloat()
+    val roads = List(MapFile.KINDS) { Path() }
+    val names = mutableListOf<Pair<String, Offset>>()
+    file.lines(cy * 4096 + cx).forEach { line ->
+        val p = line.points
+        roads[line.kind].run {
+            moveTo(p[0] * mx, -p[1] * my)
+            for (i in 2 until p.size step 2) lineTo(p[i] * mx, -p[i + 1] * my)
+        }
+        if (line.name.isNotEmpty()) p.size.let { val m = it / 4 * 2; names += line.name to Offset(p[m] * mx, -p[m + 1] * my) }
+    }
+    return MapCell(lat, lon, roads, names)
+}
+
+/** The roads around the car without any connection, heading up, fading into whatever is behind. */
+@Composable
+fun RoadMap(drive: Drive, modifier: Modifier) {
+    val lat = drive.lat ?: return
+    val lon = drive.lon ?: return
+    val c = LocalContext.current
+    val cy = floor((lat - MapFile.LAT0) / MapFile.CELL).toInt()
+    val cx = floor((lon - MapFile.LON0) / MapFile.CELL).toInt()
+    val cells by produceState(emptyList<MapCell>(), cy, cx) {
+        val old = value
+        value = withContext(Dispatchers.IO) {
+            val file = MapFile.open(c) ?: return@withContext emptyList()
+            (-1..1).flatMap { y -> (-1..1).map { x -> cy + y to cx + x } }.map { (y, x) ->
+                old.find { floor((it.lat - MapFile.LAT0) / MapFile.CELL).toInt() == y && floor((it.lon - MapFile.LON0) / MapFile.CELL).toInt() == x }
+                    ?: loadCell(file, y, x)
+            }
+        }
+    }
+    // Metres from a fixed point nearby, so that floats stay exact; a new point only after a jump or a long way
+    var from by remember { mutableStateOf(lat to lon) }
+    if (metres(from.first, from.second, lat, lon) > 20_000) from = lat to lon
+    val squeeze = cos(Math.toRadians(from.first))
+    fun east(v: Double) = ((v - from.second) * METRES_PER_DEGREE * squeeze).toFloat()
+    fun south(v: Double) = ((from.first - v) * METRES_PER_DEGREE).toFloat()
+    val glide = tween<Float>(1000, easing = LinearEasing)
+    val x by key(from) { animateFloatAsState(east(lon), glide, label = "x") }
+    val y by key(from) { animateFloatAsState(south(lat), glide, label = "y") }
+    var turn by remember { mutableFloatStateOf(drive.bearing ?: 0f) }
+    LaunchedEffect(drive.bearing) { drive.bearing?.let { turn += shortTurn(turn, it) } }
+    val heading by animateFloatAsState(turn, glide, label = "heading")
+    // Faster looks further ahead
+    val zoom by animateFloatAsState(if (drive.speedKmh > 80) 0.20f else if (drive.speedKmh > 45) 0.28f else 0.38f, tween(2500), label = "zoom")
+
+    val p = colors
+    val night = dark
+    val main = if (night) Color(0xFF8D939C) else Color.White
+    val minor = if (night) Color(0xFF565B64) else Color(0xFFA9B4C0)
+    val water = if (night) Color(0xFF1E3A5C) else Color(0xFF8DB4D8)
+    val measurer = rememberTextMeasurer(48)
+    Canvas(
+        modifier.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithContent {
+            drawContent()
+            drawRect(Brush.verticalGradient(0f to Color.Transparent, 0.34f to Color.Black, 0.8f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+            drawRect(Brush.horizontalGradient(0f to Color(0x99000000), 0.2f to Color.Black, 0.62f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+        }.graphicsLayer(rotationX = 34f, cameraDistance = 14f, transformOrigin = TransformOrigin(0.5f, 0.7f)),
+    ) {
+        val car = Offset(size.width / 2, size.height * 0.66f)
+        val s = zoom * density
+        val reach = size.height / s
+        val near = cells.filter { abs(east(it.lon) - x) < reach + 1100 && abs(south(it.lat) - y) < reach + 1100 }
+        fun roads(kind: Int, color: Color, width: Float) = near.forEach { cell ->
+            withTransform({
+                translate(car.x, car.y); rotate(-heading, Offset.Zero); scale(s, s, Offset.Zero); translate(east(cell.lon) - x, south(cell.lat) - y)
+            }) { drawPath(cell.roads[kind], color, style = Stroke(width * density / s, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
+        }
+        roads(5, water, 5f)
+        roads(4, minor.copy(alpha = 0.55f), 1.6f)
+        roads(3, minor, 3f)
+        roads(2, main.copy(alpha = 0.7f), 4f)
+        roads(1, main.copy(alpha = 0.85f), 5.5f)
+        roads(0, main, 7.5f)
+
+        val a = Math.toRadians(-heading.toDouble())
+        val placed = mutableListOf<Offset>()
+        val seen = HashSet<String>()
+        near.forEach { cell ->
+            cell.names.forEach { (name, at) ->
+                val dx = (east(cell.lon) - x + at.x) * s
+                val dy = (south(cell.lat) - y + at.y) * s
+                val spot = car + Offset((dx * cos(a) - dy * sin(a)).toFloat(), (dx * sin(a) + dy * cos(a)).toFloat())
+                val inside = spot.x > size.width * 0.12f && spot.x < size.width * 0.75f && spot.y > size.height * 0.2f && spot.y < size.height * 0.92f
+                if (!inside || placed.size >= 6 || name in seen) return@forEach
+                if ((placed + car).any { abs(it.x - spot.x) < 150 * density && abs(it.y - spot.y) < 44 * density }) return@forEach
+                seen += name
+                placed += spot
+                label(measurer, name, spot, 19 * density, p.ink.copy(alpha = 0.8f), 500)
+            }
+        }
+
+        val u = density * 1.15f
+        val arrow = Path().apply { moveTo(car.x, car.y - 20 * u); lineTo(car.x + 14 * u, car.y + 15 * u); lineTo(car.x, car.y + 8 * u); lineTo(car.x - 14 * u, car.y + 15 * u); close() }
+        drawCircle(Brush.radialGradient(listOf(p.accent.copy(alpha = 0.45f), Color.Transparent), car, 46 * u), 46 * u, car)
+        drawPath(arrow, p.accent)
+        drawPath(arrow, Color.White, style = Stroke(2 * u, join = StrokeJoin.Round))
+    }
+}
