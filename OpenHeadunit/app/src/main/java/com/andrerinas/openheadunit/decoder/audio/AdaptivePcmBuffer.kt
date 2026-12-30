@@ -32,6 +32,15 @@ internal class AdaptivePcmBuffer(
     private var startupFramesPlayed = 0L
     private var head = 0
     private var count = 0
+    // The phone's clock and this box's are never quite alike. The recovery above only removes PCM; when the box is the
+    // faster one the reserve shrinks for hours until ordinary network jitter is heard. This refills it unnoticed.
+    private var refillStartMs = -1L
+    private var refillSum = 0L
+    private var refillCycles = 0
+    private var refilling = false
+    private var sinceStretch = 0
+    @Volatile var stretchedFrames = 0L
+        private set
     private var overflowEvents = 0L
     private var inputFrames = 0L
     private var offeredFrames = 0L
@@ -368,8 +377,12 @@ internal class AdaptivePcmBuffer(
             }
             compressedFrames += catchUp
         }
-        head = (head + real + skipped) % ring.size
-        count -= real + skipped
+        val stretch = refillDue(nowMs, target) && real == cycleSamples && skipped == 0 && !drainingPrefix && !needsFade && gapFrames == 0
+        if (stretch) stretchByOneFrame(out)
+        // The last frame heard is the last one but one of the source; the skipped one comes first in the next block
+        val used = if (stretch) real - channels else real
+        head = (head + used + skipped) % ring.size
+        count -= used + skipped
         if (drainingPrefix) closedPrefixSamples -= real
         // Unmatched noise retains the old 100ms spacing; short failed matches must not
         // turn a 5ms crossfade dip into modulation on every 10ms render cycle.
@@ -487,6 +500,48 @@ internal class AdaptivePcmBuffer(
             }
         }
         return frames
+    }
+
+    /** Whether this block should give back one frame: the mean reserve of ten seconds is far below its target. */
+    private fun refillDue(nowMs: Long, target: Int): Boolean {
+        if (!isMediaSink || nativeTimeCorrection || ended || !started) {
+            refillStartMs = -1
+            refilling = false
+            return false
+        }
+        if (refillStartMs < 0 || nowMs - refillStartMs > 60_000) {
+            refillStartMs = nowMs
+            refillSum = 0
+            refillCycles = 0
+        }
+        refillSum += count / channels
+        refillCycles++
+        if (nowMs - refillStartMs >= 10_000) {
+            val mean = refillSum / refillCycles
+            refilling = mean < target * (if (refilling) 9L else 6L) / 10
+            refillStartMs = -1
+        }
+        // One frame in two thousand: far too little to be heard as a change of pitch
+        if (!refilling || ++sinceStretch < 4) return false
+        sinceStretch = 0
+        return true
+    }
+
+    /** Spreads all but the last frame of a full block over the whole block. */
+    private fun stretchByOneFrame(out: ShortArray) {
+        val last = cycleFrames - 1
+        // From the end, because every frame is made of earlier ones
+        for (i in last downTo 1) {
+            val scaled = i.toLong() * (last - 1)
+            val from = (scaled / last).toInt()
+            val part = (scaled % last).toInt()
+            for (ch in 0 until channels) {
+                val a = out[from * channels + ch].toInt()
+                val b = out[(from + 1).coerceAtMost(last) * channels + ch].toInt()
+                out[i * channels + ch] = (a + (b - a) * part / last).toShort()
+            }
+        }
+        stretchedFrames++
     }
 
     private fun playbackTargetFrames(): Int {

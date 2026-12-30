@@ -1237,7 +1237,7 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
         settings.insetLeft = app.carhome.Strip.width(this)
         settings.insetRight = 0
         setContentView(R.layout.activity_headunit)
-        app.carhome.Strip.attach(this, { settings.insetLeft = it }) { commManager.send(com.andrerinas.openheadunit.aap.protocol.messages.NightModeEvent(it)) }
+        app.carhome.Strip.attach(this) { commManager.send(com.andrerinas.openheadunit.aap.protocol.messages.NightModeEvent(it)) }
 
         // This screen is not a BaseActivity, so a change of the app theme does not reach it as a
         // recreate. The own bar color of the theme is applied again right away instead.

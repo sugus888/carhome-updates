@@ -62,15 +62,7 @@ fun SpeedNumber(speed: State<Float>, gps: Boolean, size: Int, weight: Int) {
     Big(if (gps || Intro.playing) "$shown" else "–", size, weight)
 }
 
-/** Braking to the left in red, speeding up to the right. Full at 4 m/s², which is already hard for a passenger. */
-@Composable
-fun AccelStrip(drive: Drive, tone: Color, modifier: Modifier) {
-    val at = animateFloatAsState((drive.accel / 4).coerceIn(-1.0, 1.0).toFloat(), Glide, label = "accel")
-    val track = colors.ink.copy(alpha = 0.22f)
-    val ink = colors.ink
-    Canvas(modifier) { accelBar(at.value, Offset.Zero, size, track, tone, ink) }
-}
-
+/** Braking to the left in red, speeding up to the right. */
 fun DrawScope.accelBar(at: Float, from: Offset, box: Size, track: Color, tone: Color, ink: Color) {
     val round = CornerRadius(box.height / 2)
     val middle = from.x + box.width / 2
@@ -83,11 +75,14 @@ fun DrawScope.accelBar(at: Float, from: Offset, box: Size, track: Color, tone: C
 /** The show when the car is switched on: it races past with fire from the exhaust, then the hands sweep the dials. */
 object Intro {
     private const val LENGTH_MS = 4600
-    private const val AWAY_MS = 10 * 60_000L
+    private const val SLEEP_MS = 10 * 60_000L
 
     /** From 0 to 1; at 1 it is over. */
     private var at by mutableFloatStateOf(0f)
-    private var awaySince = 0L
+    private var asleepBefore = -1L
+
+    /** How long the box has slept since it was switched on. */
+    private fun asleep() = SystemClock.elapsedRealtime() - SystemClock.uptimeMillis()
 
     /** Only while the first page draws it: the strip beside the map must never wait for a show that nobody runs. */
     private var showing by mutableStateOf(false)
@@ -104,12 +99,17 @@ object Intro {
     }
 
     fun leave() {
-        awaySince = SystemClock.elapsedRealtime()
+        asleepBefore = asleep()
         end()
     }
 
-    /** A box that slept with the ignition off never starts the app again, so a long absence counts as a start. */
-    fun arrive() { if (awaySince > 0 && SystemClock.elapsedRealtime() - awaySince > AWAY_MS) at = 0f }
+    /**
+     * A box that slept with the ignition off never starts the app again, so a long sleep counts as a start. Time spent on
+     * the map or in another app does not, however long: the box is awake then.
+     */
+    fun arrive() { if (startsAnew(asleepBefore, asleep())) at = 0f }
+
+    fun startsAnew(before: Long, now: Long) = before >= 0 && now - before > SLEEP_MS
 
     fun skip() { at = 1f }
 

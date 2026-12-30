@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
@@ -22,8 +24,13 @@ import androidx.compose.ui.unit.dp
 
 /** Colours, light and backdrop; every tap shows at once and is kept. */
 @Composable
-fun LookSheet(settings: () -> Unit, close: () -> Unit) = Column(
-    Modifier.fillMaxSize().background(colors.bg).clickable(enabled = false) {}.padding(20.dp), Arrangement.spacedBy(14.dp),
+fun LookSheet(settings: () -> Unit, close: () -> Unit) = BoxWithConstraints(Modifier.fillMaxSize().background(colors.bg).clickable(enabled = false) {}) {
+    LookChoices(maxWidth < 800.dp, settings, close)
+}
+
+@Composable
+private fun LookChoices(narrow: Boolean, settings: () -> Unit, close: () -> Unit) = Column(
+    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), Arrangement.spacedBy(14.dp),
 ) {
     val config by Car.config.collectAsState()
     Row(Modifier.fillMaxWidth().height(68.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
@@ -50,13 +57,17 @@ fun LookSheet(settings: () -> Unit, close: () -> Unit) = Column(
             }
         }
     }
+    T("ท้องฟ้าและฝน", 21, color = colors.sub)
+    SkyPick.entries.chunked(if (narrow) 4 else SkyPick.entries.size).forEach { row -> Picks(row, config.sky, { it.label }) { v -> Car.edit { it.copy(sky = v) } } }
     T("แสงหน้าจอ", 21, color = colors.sub)
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        ThemeMode.entries.forEach { m ->
-            val on = m == config.theme
-            Box(Modifier.weight(1f).height(64.dp).tile(if (on) colors.accent else colors.card) { Car.edit { it.copy(theme = m) } }, Alignment.Center) {
-                T(m.label, 21, color = if (on) colors.onAccent else colors.ink, weight = 500)
-            }
+    Picks(ThemeMode.entries, config.theme, { it.label }) { v -> Car.edit { it.copy(theme = v) } }
+}
+
+@Composable
+private fun <V> Picks(all: List<V>, now: V, label: (V) -> String, pick: (V) -> Unit) = Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    all.forEach { v ->
+        Box(Modifier.weight(1f).height(64.dp).tile(if (v == now) colors.accent else colors.card) { pick(v) }, Alignment.Center) {
+            T(label(v), 21, color = if (v == now) colors.onAccent else colors.ink, weight = 500)
         }
     }
 }
@@ -88,12 +99,11 @@ fun LinkChip(modifier: Modifier, onClick: () -> Unit) {
 
 @Composable
 fun Chip(icon: Int, text: String, modifier: Modifier = Modifier, on: Boolean = false, onClick: () -> Unit) = Row(
-    modifier.height(56.dp).tile(if (on) colors.accent else colors.card.copy(alpha = 0.92f), 28.dp, onClick).padding(horizontal = 20.dp),
+    modifier.height(56.dp).tile(Color.Transparent, 28.dp, onClick).padding(horizontal = 16.dp),
     Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
 ) {
-    val ink = if (on) colors.onAccent else colors.ink
-    Icon(icon, 26, if (on) ink else colors.accent)
-    T(text, 20, color = ink, weight = 500)
+    Icon(icon, 28, colors.accent)
+    T(text, 20, color = if (on) colors.accent else colors.ink, weight = if (on) 700 else 500)
 }
 
 /** A dark screen with only the time and, on the move, the speed. */

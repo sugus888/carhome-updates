@@ -33,8 +33,9 @@ private val Directions = listOf("เหนือ", "ตะวันออกเ�
 /** The name of the direction that [bearing] degrees is closest to. */
 fun directionName(bearing: Float) = Directions[(bearing / 45).roundToInt().mod(8)]
 
+/** What this box measures by itself, without the car's computer. */
 @Composable
-fun GaugePage(onTab: (Tab) -> Unit) {
+fun BoxGauges() {
     val c = LocalContext.current
     val drive by Car.drive.collectAsState()
     val limit = limitNow(Car.config.collectAsState().value, drive)
@@ -58,10 +59,24 @@ fun GaugePage(onTab: (Tab) -> Unit) {
             speedTarget(drive), if (drive.gps) "${drive.speedKmh.roundToInt()}" else "–", "กม./ชม.",
             limit?.takeIf { it.kmh > 0 }?.let { if (it.estimated) "จำกัดราว ${it.kmh}" else "จำกัด ${it.kmh}" } ?: "ความเร็ว", tone, limit?.kmh?.toFloat()?.takeIf { it > 0 },
         )
-        T(clock().hhmm(), 52, Modifier.padding(30.dp, 18.dp), weight = 300)
+        BackKey(Modifier.padding(24.dp).size(68.dp))
+        T(clock().hhmm(), 52, Modifier.padding(112.dp, 26.dp), weight = 300)
         Mic(Modifier.align(Alignment.TopEnd).padding(24.dp).size(84.dp, 68.dp)) { Launch.assistant(c) }
 
-        Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(24.dp, 20.dp).height(148.dp), Arrangement.spacedBy(18.dp)) {
+        Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(24.dp, 20.dp).height(154.dp), Arrangement.spacedBy(18.dp)) {
+            Column(Modifier.width(518.dp), Arrangement.spacedBy(10.dp)) {
+                val camera = drive.camera
+                Row(
+                    Modifier.fillMaxWidth().weight(1f).background(if (camera != null) p.accent else p.ink.copy(alpha = 0.07f), RoundedCornerShape(18.dp)),
+                    Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
+                ) {
+                    Icon(camera?.icon ?: R.drawable.ic_satellite, 26, if (camera != null) p.onAccent else p.accent)
+                    if (camera != null) T(camera.text(), 20, color = p.onAccent, weight = 600)
+                    else T(if (drive.gps) "GPS ±${drive.accuracyM?.toInt() ?: "–"} ม." else "กำลังหา GPS", 20, weight = 500)
+                }
+                // Room for the keys that [GaugePage] draws there
+                Spacer(Modifier.height(BAR_HIGH - 2.dp))
+            }
             val shape = RoundedCornerShape(26.dp)
             val panel = if (dark) listOf(Color(0xFF1D232D), Color(0xFF11151B)) else listOf(Color.White, Color(0xFFE6EBF0))
             Row(
@@ -73,20 +88,6 @@ fun GaugePage(onTab: (Tab) -> Unit) {
                 Stat(R.drawable.ic_flag, "สูงสุด", trip.maxKmh, "กม./ชม.", p.near)
                 Rule()
                 Stat(R.drawable.ic_satellite, "ความสูง", drive.altitude, "ม.", p.ink)
-            }
-            Column(Modifier.width(420.dp), Arrangement.spacedBy(10.dp)) {
-                val camera = drive.camera
-                val watched = drive.roadLimit?.watched == true
-                Row(
-                    Modifier.fillMaxWidth().weight(1f).background(if (camera != null) p.accent else p.ink.copy(alpha = 0.07f), RoundedCornerShape(18.dp)),
-                    Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
-                ) {
-                    Icon(camera?.icon ?: if (watched) R.drawable.ic_device_cctv else R.drawable.ic_satellite, 26, if (camera != null) p.onAccent else p.accent)
-                    if (camera != null) T(camera.text(), 20, color = p.onAccent, weight = 600)
-                    else if (watched) T(WATCHED_ROAD, 20, weight = 500)
-                    else T(if (drive.gps) "GPS ±${drive.accuracyM?.toInt() ?: "–"} ม." else "กำลังหา GPS", 20, weight = 500)
-                }
-                Tabs(Tab.GAUGE, Modifier.fillMaxWidth(), onTab)
             }
         }
         if (limitOpen) LimitSheet(4) { limitOpen = false }

@@ -29,6 +29,11 @@ import androidx.compose.ui.unit.sp
 /** The number plate as typed on the box. It lives only in the settings there: never put a real one in the source. */
 data class Plate(val number: String = "", val province: String = "")
 
+/** The plate in a private build: number and province, a line each. Never part of the public one, see tools/publish.py. */
+fun ownPlate(c: android.content.Context): Plate? = runCatching { c.assets.open("plate.txt").bufferedReader().use { readPlate(it.readText()) } }.getOrNull()
+
+fun readPlate(text: String): Plate? = text.lines().map { it.trim() }.let { l -> l[0].takeIf { it.isNotEmpty() }?.let { Plate(it, l.getOrElse(1) { "" }) } }
+
 // A plate is 340 by 150 mm
 private const val WIDE = 340f
 private const val HIGH = 150f
@@ -77,8 +82,8 @@ fun PlatePage(close: () -> Unit) = Column(
         scale(size.width / WIDE, size.height / HIGH, Offset.Zero) { plateText(measurer, Plate(number.trim(), province.trim())) }
     }
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(18.dp)) {
-        PlateField("เลขทะเบียน", number, Modifier.weight(1f)) { number = it.take(10) }
-        PlateField("จังหวัด", province, Modifier.weight(1f)) { province = it.take(20) }
+        Field("เลขทะเบียน", number, Modifier.weight(1f)) { number = it.take(10) }
+        Field("จังหวัด", province, Modifier.weight(1f)) { province = it.take(20) }
     }
     Box(Modifier.fillMaxWidth().height(84.dp).tile(colors.accent) { Car.edit { it.copy(plate = Plate(number.trim(), province.trim())) }; close() }, Alignment.Center) {
         T("บันทึก", 28, color = colors.onAccent, weight = 600)
@@ -87,7 +92,7 @@ fun PlatePage(close: () -> Unit) = Column(
 }
 
 @Composable
-private fun PlateField(name: String, text: String, modifier: Modifier, change: (String) -> Unit) = Column(modifier, Arrangement.spacedBy(6.dp)) {
+fun Field(name: String, text: String, modifier: Modifier, change: (String) -> Unit) = Column(modifier, Arrangement.spacedBy(6.dp)) {
     T(name, 20, color = colors.sub)
     BasicTextField(
         text, change, Modifier.fillMaxWidth().height(76.dp).tile(colors.card).padding(horizontal = 20.dp), singleLine = true,

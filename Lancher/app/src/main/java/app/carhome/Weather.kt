@@ -14,7 +14,11 @@ data class Weather(val tempC: Double? = null, val code: Int? = null, val rainPct
 /** Weather from Open-Meteo: free, no key. Only the position, rounded to about 11 km, is sent. */
 object WeatherSource {
     val now = MutableStateFlow<Weather?>(null)
-    private const val EVERY_MS = 30 * 60_000L
+    private const val EVERY_MS = 15 * 60_000L
+
+    /** How long an answer still counts when no newer one can be had. */
+    private const val KEEP_MS = 60 * 60_000L
+    @Volatile private var from = 0L
 
     /** When nothing could be reached, e.g. the phone's hotspot is not up yet. */
     private const val RETRY_MS = 5 * 60_000L
@@ -28,10 +32,11 @@ object WeatherSource {
             now.value = try {
                 val forecast = parseForecast(get(forecastUrl(lat, lon)))
                 val air = runCatching { parsePm25(get(airUrl(lat, lon))) }.getOrNull()
+                from = SystemClock.elapsedRealtime()
                 forecast.copy(pm25 = air)
             } catch (e: IOException) {
                 nextAt = SystemClock.elapsedRealtime() + RETRY_MS
-                null
+                now.value.takeIf { SystemClock.elapsedRealtime() - from < KEEP_MS }
             }
         }
     }

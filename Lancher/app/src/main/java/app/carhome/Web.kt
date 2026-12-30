@@ -77,7 +77,7 @@ class WebPages(private val activity: Activity) {
         when (side) {
             Side.MAP -> doOnLayout { loadUrl(Car.drive.value.let { d -> trafficUrl(d.lat ?: return@let null, d.lon ?: return@let null) } ?: "https://www.google.com/maps?hl=th") }
             Side.VIDEO -> loadUrl("https://m.youtube.com/?hl=th")
-            Side.TRAFFIC -> {}
+            Side.TRAFFIC, Side.NAV -> {}
         }
     }
 
@@ -114,6 +114,7 @@ class WebPages(private val activity: Activity) {
 
     /** Only the page on screen runs: a hidden video stops, a hidden map stops using data. */
     fun show(side: Side?) {
+        shown = side
         if (side != Side.VIDEO) leaveFullScreen()
         views.forEach { (s, v) -> if (s == side) v.onResume() else v.onPause() }
         // Coming back to the map after a drive: start from where the car is now
@@ -121,6 +122,12 @@ class WebPages(private val activity: Activity) {
         val now = Car.drive.value
         if (side == Side.MAP && now.lat != null && now.lon != null && metres(old.first, old.second, now.lat, now.lon) > TRAFFIC_MOVE_M) centreWaze(view(side))
     }
+
+    private var shown: Side? = null
+
+    /** Behind the phone's map nothing may go on running. */
+    fun pause() = views.values.forEach { it.onPause() }
+    fun resume() = shown?.let { views[it]?.onResume() }
 
     fun close() = views.values.forEach { it.destroy() }
 }
@@ -210,28 +217,20 @@ private fun PassengerQuestion(modifier: Modifier, open: () -> Unit) = Column(
 
 /** The map or video with the control strip, both on one page of this app. */
 @Composable
-fun BesidePage(web: WebPages, side: Side) = BoxWithConstraints(Modifier.fillMaxSize()) {
-    val total = maxWidth.value.toInt()
-    val wanted = Car.config.collectAsState().value.panel
-    var dragged by remember { mutableStateOf<Int?>(null) }
-    val wide = dragged ?: panelWidth(wanted, total)
+fun BesidePage(web: WebPages, side: Side) = Box(Modifier.fillMaxSize()) {
     val px = LocalDensity.current.density
     val (waits, open) = videoWaits(side)
-    Row(Modifier.fillMaxSize()) {
-        Box(Modifier.width(wide.dp).fillMaxHeight()) {
-            CompositionLocalProvider(LocalDensity provides Density(px * minOf(1f, wide / PANEL_WIDTH.toFloat()), 1f)) { Panel(side) }
-        }
-        Divider(wide, total, px, Modifier.width(24.dp).fillMaxHeight().background(colors.bg), { dragged = it }) { w ->
-            Car.edit { it.copy(panel = w) }
-            dragged = null
-        }
-        if (waits) PassengerQuestion(Modifier.weight(1f).fillMaxHeight(), open)
+    Box(Modifier.fillMaxSize().padding(start = STRIP_WIDE.dp)) {
+        if (waits) PassengerQuestion(Modifier.fillMaxSize(), open)
         else androidx.compose.runtime.key(side) {
-            AndroidView({ web.view(side).also { (it.parent as? ViewGroup)?.removeView(it) } }, Modifier.weight(1f).fillMaxHeight())
+            AndroidView({ web.view(side).also { (it.parent as? ViewGroup)?.removeView(it) } }, Modifier.fillMaxSize())
             DisposableEffect(Unit) {
                 web.show(side)
                 onDispose { web.show(null) }
             }
         }
+    }
+    Box(Modifier.width((STRIP_WIDE + STRIP_FADE).dp).fillMaxHeight()) {
+        CompositionLocalProvider(LocalDensity provides Density(px * STRIP_WIDE / PANEL_WIDTH, 1f)) { Panel(side) }
     }
 }

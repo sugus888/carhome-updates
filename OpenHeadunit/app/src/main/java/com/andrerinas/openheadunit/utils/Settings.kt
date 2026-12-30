@@ -306,7 +306,7 @@ class Settings(private val context: Context) {
 
     /** Auto-resume media playback on quick reconnect if music was playing before disconnect. */
     var autoResumePlaybackOnReconnect: Boolean
-        get() = prefs.getBoolean(KEY_AUTO_RESUME_PLAYBACK_ON_RECONNECT, false)
+        get() = prefs.getBoolean(KEY_AUTO_RESUME_PLAYBACK_ON_RECONNECT, true)
         set(value) {
             prefs.edit().putBoolean(KEY_AUTO_RESUME_PLAYBACK_ON_RECONNECT, value).apply()
         }
@@ -2113,7 +2113,7 @@ class Settings(private val context: Context) {
         set(value) { prefs.edit().putBoolean("external-power-screen-off", value).apply() }
 
     var appLanguage: String
-        get() = prefs.getString("app-language", "")!!
+        get() = prefs.getString("app-language", "th")!! // like the rest of CarHome
         set(value) { prefs.edit().putString("app-language", value).apply() }
 
     // Per-channel playback gain, as a percentage offset applied by AudioDecoder.setGain. Named

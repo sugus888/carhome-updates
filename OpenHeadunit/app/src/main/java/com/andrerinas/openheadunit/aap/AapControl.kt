@@ -444,8 +444,13 @@ internal class AapControlService(
                 message.parse(Control.PingResponse.newBuilder()).build()
                 return 0
             }
-            // Phone battery status is informational and needs neither a consumer nor a reply.
-            Control.ControlMsgType.MESSAGE_BATTERY_STATUS_NOTIFICATION_VALUE -> return 0
+            // Phone battery status needs no reply; CarHome's status line shows it.
+            Control.ControlMsgType.MESSAGE_BATTERY_STATUS_NOTIFICATION_VALUE -> {
+                app.carhome.SignalWatch.autoBattery.value = runCatching {
+                    message.parse(Control.BatteryStatusNotification.newBuilder()).build().batteryLevel
+                }.getOrNull()?.takeIf { it in 0..100 }
+                return 0
+            }
             Control.ControlMsgType.MESSAGE_NAV_FOCUS_REQUEST_VALUE -> {
                 val navigationFocusRequest = message.parse(Control.NavFocusRequestNotification.newBuilder()).build()
                 return navigationFocusRequest(navigationFocusRequest, message.channel)

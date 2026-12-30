@@ -36,19 +36,21 @@ private fun one(v: Double) = "%.1f".format(v)
 fun signed(v: Double) = one(v).let { if (it == "0.0" || it == "-0.0") "0.0" else if (v > 0) "+$it" else it }
 
 @Composable
-fun TripPage(onTab: (Tab) -> Unit) = Box(Modifier.fillMaxSize()) {
+fun TripPage() = Box(Modifier.fillMaxSize()) {
     val c = LocalContext.current
     val drive by Car.drive.collectAsState()
     val totals by Car.totals.collectAsState()
     val trip = drive.trip
+    var menuOpen by remember { mutableStateOf(false) }
     var limitOpen by remember { mutableStateOf(false) }
     var fuelOpen by remember { mutableStateOf(false) }
     var resetOpen by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().padding(20.dp, 20.dp, 20.dp, 18.dp), Arrangement.spacedBy(18.dp)) {
         Row(Modifier.fillMaxWidth().height(68.dp), Arrangement.spacedBy(18.dp), Alignment.CenterVertically) {
+            BackKey(Modifier.size(68.dp))
             val camera = drive.camera
-            if (camera == null) T(if (drive.roadLimit?.watched == true) WATCHED_ROAD else "ทริปนี้", 32, Modifier.weight(1f), weight = 600)
+            if (camera == null) T("ทริปนี้", 32, Modifier.weight(1f), weight = 600)
             else Row(
                 Modifier.weight(1f).fillMaxHeight().tile(colors.accent).padding(horizontal = 24.dp),
                 Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
@@ -94,9 +96,8 @@ fun TripPage(onTab: (Tab) -> Unit) = Box(Modifier.fillMaxSize()) {
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().height(160.dp), Arrangement.spacedBy(18.dp)) {
-            Timeline(trip, Modifier.weight(1f).fillMaxHeight())
-            Column(Modifier.width(352.dp), Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth().height(164.dp), Arrangement.spacedBy(18.dp)) {
+            Column(Modifier.width(522.dp), Arrangement.spacedBy(12.dp)) {
                 Row(
                     Modifier.fillMaxWidth().weight(1f).tile(colors.card) { resetOpen = true },
                     Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
@@ -104,10 +105,14 @@ fun TripPage(onTab: (Tab) -> Unit) = Box(Modifier.fillMaxSize()) {
                     Icon(R.drawable.ic_flag, 28)
                     T("เริ่มทริปใหม่", 20, weight = 500)
                 }
-                Tabs(Tab.TRIP, Modifier.fillMaxWidth(), onTab)
+                // Room for the keys below
+                Spacer(Modifier.height(BAR_HIGH))
             }
+            Timeline(trip, Modifier.weight(1f).fillMaxHeight())
         }
     }
+    PageBar(Tab.TRIP, Modifier.align(Alignment.BottomStart).padding(start = BAR_AWAY, bottom = BAR_AWAY)) { menuOpen = true }
+    if (menuOpen) MainMenu(4) { menuOpen = false }
     if (limitOpen) LimitSheet(4) { limitOpen = false }
     if (fuelOpen) FuelSheet { fuelOpen = false }
     if (resetOpen) Sheet(

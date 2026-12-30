@@ -25,7 +25,7 @@ TYPICAL = {'motorway': (120, 100), 'trunk': (90, 80), 'primary': (80, 60), 'seco
 # The M6 is on a free trial with an 80 km/h limit, enforced by cameras; the map has no signs for it.
 # https://bangkokmotorhaus.com/news/tax-license/motorway-m6-korat-196km-free-24h-m9-link-2569/ (25 Dec 2026)
 TRIAL = {'6': 80}
-WATCHED = {'6', '81'}  # drivers report cameras along the whole road, but nobody lists where
+WATCHED = {'6', '81'}  # toll motorways with cameras; their spots are only for cars on them, not for the highway beside
 CELL, LON0, LAT0 = 2000, 9700000, 500000  # 0.02 degrees, in units of 1e-5
 
 # Highway police camera spots shared on Thai forums years ago; may have moved, so marked unconfirmed
@@ -118,12 +118,12 @@ def bearing(a, b):
 
 
 def spots(folder, lines):
-    """Rows for spots.csv, moved onto their highway. "toward" is up or down the kilometres, blank for both."""
+    """Rows for spots.csv, moved onto their highway. "toward" is up or down the kilometres, blank for both; without a kilometre it is the direction in degrees."""
     posts, rows = kilometres.load(folder), []
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'spots.csv'), encoding='utf-8') as f:
         for s in csv.DictReader(f):
             near = tuple(map(float, s['near'].split())) if s['near'] else None
-            at, heading = near, None
+            at, heading = near, float(s['toward']) if s['toward'].isdigit() else None
             if s['km']:
                 known = [p for p in posts[s['route']] if not near or kilometres.metres(near, p[1:]) < 30000]
                 found = kilometres.locate(known, float(s['km']))
@@ -150,7 +150,7 @@ def spots(folder, lines):
                 print('not on its road:', s['place'], s['route'], s['km'], best and round(best[0]))
                 continue
             print(f"{s['kind']:6} {s['route']:>3} {s['km']:>7} moved {best[0]:4.0f} m  {best[1][0]:.5f},{best[1][1]:.5f} {s['place']}")
-            rows.append([*best[1], None if heading is None else round(best[2]), int(s['limit'] or 0), int(s['confirmed']), s['kind']])
+            rows.append([*best[1], None if heading is None else round(best[2]), int(s['limit'] or 0), int(s['confirmed']), s['kind'], int(s['route'] in WATCHED)])
     return rows
 
 
@@ -247,9 +247,9 @@ def main(pbf, bkk, accidents, out):
         for k in keys:
             f.write(cells[k])
     with open(os.path.join(out, 'cameras.csv'), 'w', newline='\n') as f:
-        f.write('lat,lon,heading,limit,confirmed,kind\n')
+        f.write('lat,lon,heading,limit,confirmed,kind,motorway\n')
         for r in rows:
-            f.write(f"{r[0]:.6f},{r[1]:.6f},{'' if r[2] is None else r[2]},{r[3] or ''},{r[4]},{r[5]}\n")
+            f.write(f"{r[0]:.6f},{r[1]:.6f},{'' if r[2] is None else r[2]},{r[3] or ''},{r[4]},{r[5]},{r[6] if len(r) > 6 else 0}\n")
     print(dict(stats), 'cells', len(keys), 'segments', start, 'cameras', len(rows))
 
 

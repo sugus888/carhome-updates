@@ -594,7 +594,7 @@ class AudioMixer(
                             "${if (reserve.stopped) "depthAtStop" else "depth"}=${reserve.depthFrames} " +
                             "target=${reserve.targetFrames} frames " +
                             "underrunEventsTotal=${reserve.underrunEvents} rebankEntriesTotal=${reserve.rebankEntries} " +
-                            "concealedFramesTotal=${reserve.concealedFrames} compressedFramesTotal=${reserve.compressedFrames}", remember = false)
+                            "concealedFramesTotal=${reserve.concealedFrames} compressedFramesTotal=${reserve.compressedFrames} stretchedFramesTotal=${state.buffer.stretchedFrames}", remember = false)
                     }
                     val rebanks = state.buffer.rebanks
                     val rebankEntries = state.buffer.rebankEntries

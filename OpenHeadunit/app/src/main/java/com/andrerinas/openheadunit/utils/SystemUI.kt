@@ -318,9 +318,17 @@ object SystemUI {
             root.invalidate()
         }
 
+        // The left inset is the place of CarHome's strip, which only the projection has
+        private fun manualInsets(): Insets {
+            var context: Context? = root.context
+            while (context is android.content.ContextWrapper && context !is android.app.Activity) context = context.baseContext
+            if (context is com.andrerinas.openheadunit.main.SettingsActivity || context is com.andrerinas.openheadunit.main.MainActivity) return Insets.NONE
+            return Insets.of(settings.insetLeft, settings.insetTop, settings.insetRight, settings.insetBottom)
+        }
+
         private fun policy(): FitPolicy = FitPolicy(
             mode, mode == Settings.FullscreenMode.NONE && !enforcesEdgeToEdge(window),
-            Insets.of(settings.insetLeft, settings.insetTop, settings.insetRight, settings.insetBottom),
+            manualInsets(),
             root.resources.configuration.orientation,
             HeadUnitScreenConfig.computeSettingsHash(settings, root.resources.configuration.orientation),
         )

@@ -25,12 +25,13 @@ data class Song(val title: String, val artist: String, val playing: Boolean, val
 class MediaAccess : NotificationListenerService() {
     private val manager by lazy { getSystemService(MediaSessionManager::class.java) }
     private val me by lazy { ComponentName(this, MediaAccess::class.java) }
-    private var current: MediaController? = null
+    private var all = emptyList<MediaController>()
 
     private val sessions = MediaSessionManager.OnActiveSessionsChangedListener { follow(it.orEmpty()) }
     private val changes = object : MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) = publish()
         override fun onPlaybackStateChanged(state: PlaybackState?) = publish()
+        override fun onSessionDestroyed() = publish()
     }
 
     override fun onListenerConnected() {
@@ -43,16 +44,17 @@ class MediaAccess : NotificationListenerService() {
         follow(emptyList())
     }
 
-    private fun follow(all: List<MediaController>) {
-        current?.unregisterCallback(changes)
+    private fun follow(now: List<MediaController>) {
+        all.forEach { it.unregisterCallback(changes) }
         // This app's own session only repeats the phone's song, without its title
-        val others = all.filter { it.packageName != packageName }
-        current = others.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: others.firstOrNull()
-        current?.registerCallback(changes)
+        all = now.filter { it.packageName != packageName }
+        // All of them: music over Bluetooth starts on a session that was there, silent, long before
+        all.forEach { it.registerCallback(changes) }
         publish()
     }
 
     private fun publish() {
+        current = whoPlays(current, all, { a, b -> a.sessionToken == b.sessionToken }) { it.playbackState?.state == PlaybackState.STATE_PLAYING }
         song.value = current?.let {
             val m = it.metadata
             Song(
@@ -66,6 +68,9 @@ class MediaAccess : NotificationListenerService() {
 
     companion object {
         val song = MutableStateFlow<Song?>(null)
+
+        /** The player whose song is shown. */
+        private var current: MediaController? = null
 
         /** The phone's song while one is connected, otherwise what plays on the box itself. */
         @Composable
@@ -81,9 +86,20 @@ class MediaAccess : NotificationListenerService() {
         /** Media keys reach the active player even without notification access. */
         fun press(c: Context, key: Int) {
             if (Launch.receiver?.key(key) == true) return
+            // To the player on show, such as the phone's music over Bluetooth, and not to the one Android used last
+            if (current?.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_DOWN, key)) == true) {
+                current?.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+                return
+            }
             val audio = c.getSystemService(AudioManager::class.java)
             audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
             audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
         }
     }
+}
+
+/** The one of [all] to show: the one shown [now] while it plays, else one that does, else the one shown before. */
+fun <T> whoPlays(now: T?, all: List<T>, same: (T, T) -> Boolean, plays: (T) -> Boolean): T? {
+    val still = now?.let { n -> all.firstOrNull { same(it, n) } }
+    return still?.takeIf(plays) ?: all.firstOrNull(plays) ?: still ?: all.firstOrNull()
 }

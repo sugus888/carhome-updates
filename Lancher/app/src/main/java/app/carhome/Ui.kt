@@ -11,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,8 +21,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -75,7 +80,7 @@ val Anuphan = FontFamily(
  * whatever size the car reports. Box makers set odd screen densities, so dp cannot be trusted.
  */
 @Composable
-fun CarTheme(minWidth: Int, content: @Composable () -> Unit) {
+fun CarTheme(minWidth: Int, back: Boolean = true, content: @Composable () -> Unit) {
     val config by Car.config.collectAsState()
     val now = clock()
     val drive by Car.drive.collectAsState()
@@ -90,11 +95,11 @@ fun CarTheme(minWidth: Int, content: @Composable () -> Unit) {
         }
     }
     CompositionLocalProvider(LocalPalette provides (if (night) Night else Day).copy(accent = config.accent.of(night))) {
-        val beside = Beside.open.collectAsState().value ?: Beside.wanted.collectAsState().value
+        val beside = Beside.open.collectAsState().value ?: Beside.wanted.collectAsState().value ?: Beside.nav.collectAsState().value
         val c = LocalContext.current
         var at by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
         val bars = if (beside == null) WindowInsets.systemBars else remember(beside, at) { barsAlways(c, at) }
-        BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { at = it.boundsInWindow() }.background(colors.bg).windowInsetsPadding(bars)) {
+        BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { at = it.boundsInWindow() }.background(if (back) colors.bg else Color.Transparent).windowInsetsPadding(bars)) {
             val scale = minOf(constraints.maxHeight / 720f, constraints.maxWidth / minWidth.toFloat())
             CompositionLocalProvider(LocalDensity provides Density(scale, 1f)) { content() }
         }
@@ -155,6 +160,13 @@ fun Key(icon: Int, text: String, modifier: Modifier, onClick: () -> Unit) = Colu
     T(text, 18, weight = 500)
 }
 
+/** To the page before this one. */
+@Composable
+fun BackKey(modifier: Modifier, back: Color = colors.card, ink: Color = colors.ink) {
+    val c = LocalContext.current
+    Box(modifier.tile(back) { Launch.back(c) }, Alignment.Center) { Icon(R.drawable.ic_arrow_left, 36, ink, "กลับหน้าก่อน") }
+}
+
 @Composable
 fun Mic(modifier: Modifier, onClick: () -> Unit) =
     Box(modifier.tile(colors.accent, onClick = onClick), Alignment.Center) { Icon(R.drawable.ic_microphone, 38, colors.onAccent, "ผู้ช่วยเสียง") }
@@ -163,23 +175,6 @@ enum class Tab(val icon: Int, val label: String) {
     HOME(R.drawable.car_ic_home, "หน้าแรก"),
     MAP(R.drawable.ic_map_2, "แผนที่"), TRIP(R.drawable.ic_route, "ทริป"),
     VIDEO(R.drawable.ic_brand_youtube, "YouTube"), GAUGE(R.drawable.ic_gauge, "เกจ")
-}
-
-@Composable
-fun Tabs(on: Tab?, modifier: Modifier, onPick: (Tab) -> Unit) = Row(
-    modifier.height(80.dp).tile(colors.track, 20.dp).padding(5.dp), Arrangement.spacedBy(4.dp),
-) {
-    Tab.entries.forEach { tab ->
-        val active = tab == on
-        val ink = if (active) colors.onAccent else colors.ink
-        Column(
-            Modifier.weight(1f).fillMaxHeight().tile(if (active) colors.accent else Color.Transparent, 16.dp) { onPick(tab) },
-            Arrangement.Center, Alignment.CenterHorizontally,
-        ) {
-            Icon(tab.icon, 30, ink)
-            T(tab.label, 15, color = ink, weight = 500)
-        }
-    }
 }
 
 /** From this speed every speed display is red and its gauge flashes. */
@@ -202,10 +197,8 @@ fun speedColor(kmh: Float, night: Boolean): Color {
 @Composable
 fun speedTone(kmh: Int): Pair<Color, Color> {
     val steady by animateColorAsState(speedColor(kmh.toFloat(), dark), tween(300), label = "speed")
-    val alpha = if (kmh < RED_KMH) 1f else rememberInfiniteTransition(label = "red").animateFloat(
-        1f, 0.2f, infiniteRepeatable(tween(300), RepeatMode.Reverse), label = "red",
-    ).value
-    return steady to steady.copy(alpha = alpha)
+    // Two states, not a fade: a fade would draw the whole page anew sixty times a second for as long as the car is fast
+    return steady to steady.copy(alpha = if (blink(kmh >= RED_KMH, 300) < 1f) 0.2f else 1f)
 }
 
 /** The big speed number with the limit sign. Tapping the sign changes the limit. */
@@ -236,19 +229,11 @@ fun LimitSign(limit: Limit?, onClick: () -> Unit) = Column(horizontalAlignment =
     val ring = if (limit == null) colors.track else if (limit.estimated) colors.sub else SignRed
     val drive by Car.drive.collectAsState()
     val over = limit != null && drive.gps && pace(drive.speedKmh, limit.kmh) == Pace.OVER
-    // Flashes between the sign and its negative for as long as the car is too fast
-    var flash by remember { mutableStateOf(false) }
-    LaunchedEffect(over) {
-        flash = over
-        while (over) {
-            delay(400)
-            flash = !flash
-        }
-    }
+    val strong = blink(over, 400)
     Box(
-        Modifier.requiredSize(104.dp).tile(if (flash) Color.White else ring, 52.dp, onClick).padding(12.dp).tile(if (flash) AlertRed else Color.White, 40.dp),
+        Modifier.requiredSize(104.dp).graphicsLayer { alpha = strong }.tile(ring, 52.dp, onClick).padding(12.dp).tile(Color.White, 40.dp),
         Alignment.Center,
-    ) { T(limit?.kmh?.toString() ?: "–", if ((limit?.kmh ?: 0) >= 100) 38 else 46, color = if (flash) Color.White else Color(0xFF111111), weight = 600) }
+    ) { T(limit?.kmh?.toString() ?: "–", if ((limit?.kmh ?: 0) >= 100) 38 else 46, color = Color(0xFF111111), weight = 600) }
     T(if (limit?.mine == true) "ตั้งเอง" else if (limit?.estimated == true) "ประมาณ" else "", 17, color = colors.sub)
 }
 
@@ -260,29 +245,36 @@ fun Sheet(title: String, choices: List<Choice>, close: () -> Unit, columns: Int 
     Modifier.fillMaxSize().background(colors.bg).clickable(enabled = false) {}.padding(20.dp),
     Arrangement.spacedBy(12.dp),
 ) {
+    SheetTitle(title, close)
+    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        items(choices.chunked(columns)) { ChoiceRow(it, columns, close) }
+    }
+}
+
+@Composable
+fun SheetTitle(title: String, close: () -> Unit) =
     Row(Modifier.fillMaxWidth().height(68.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         T(title, 28, Modifier.weight(1f), weight = 600)
         Box(Modifier.size(68.dp).tile(colors.card, onClick = close), Alignment.Center) { Icon(R.drawable.ic_x, 34, colors.ink, "ปิด") }
     }
-    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(choices.chunked(columns)) { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                row.forEach { c ->
-                    val ink = if (c.on) colors.onAccent else colors.ink
-                    Row(
-                        Modifier.weight(1f).height(80.dp).tile(if (c.on) colors.accent else colors.card) { c.pick(); close() }.padding(horizontal = 20.dp),
-                        Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
-                    ) {
-                        if (c.icon != null) Icon(c.icon, 32, if (c.on) ink else colors.accent)
-                        T(c.label, 24, Modifier.weight(1f), ink, 500)
-                        if (c.on) Icon(R.drawable.car_ic_check, 32, ink)
-                    }
-                }
-                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+
+/** Choices side by side, as wide as [columns] of them. */
+@Composable
+fun ChoiceRow(row: List<Choice>, columns: Int, close: () -> Unit) =
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        row.forEach { c ->
+            val ink = if (c.on) colors.onAccent else colors.ink
+            Row(
+                Modifier.weight(1f).height(80.dp).tile(if (c.on) colors.accent else colors.card) { c.pick(); close() }.padding(horizontal = 20.dp),
+                Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
+            ) {
+                if (c.icon != null) Icon(c.icon, 32, if (c.on) ink else colors.accent)
+                T(c.label, 24, Modifier.weight(1f), ink, 500)
+                if (c.on) Icon(R.drawable.car_ic_check, 32, ink)
             }
         }
+        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
     }
-}
 
 @Composable
 fun LimitSheet(columns: Int, close: () -> Unit) {
@@ -300,7 +292,7 @@ fun LimitSheet(columns: Int, close: () -> Unit) {
 /** The yellow of warning signs, the same by day and by night. */
 val SignYellow = Color(0xFFFFD23C)
 
-val CameraAhead.kind get() = if (camera.mobile) "จุดตั้งด่านลอย" else if (camera.confirmed) "กล้องจับความเร็ว" else "อาจมีกล้อง"
+val CameraAhead.kind get() = if (camera.mobile) "จุดตั้งด่านลอย" else "กล้องจับความเร็ว"
 val CameraAhead.rounded get() = (metres / 50).roundToInt() * 50
 
 fun CameraAhead.text() = "$kind ${distance(metres.toInt())}"
@@ -308,36 +300,57 @@ fun CameraAhead.text() = "$kind ${distance(metres.toInt())}"
 /** Short enough for a sign. */
 val CameraAhead.away get() = if (rounded == 0) "ตรงนี้" else distance(metres.toInt())
 
-/** Whether the sign shows its negative now: it flashes fast during the last kilometre. */
+/** How strongly a sign shows: while [on] the whole of it blinks, in its own colours. */
 @Composable
-fun cameraFlash(camera: CameraAhead?): Boolean {
-    val close = camera != null && cameraStage(camera.metres) == CameraStage.CLOSE
-    var flash by remember { mutableStateOf(false) }
-    LaunchedEffect(close) {
-        flash = false
-        // Two and a half times a second: faster than three can harm people with epilepsy
-        while (close) {
-            delay(200)
-            flash = !flash
+fun blink(on: Boolean, everyMs: Long): Float {
+    var hidden by remember { mutableStateOf(false) }
+    LaunchedEffect(on) {
+        hidden = false
+        // Never faster than three times a second, which can harm people with epilepsy
+        while (on) {
+            delay(everyMs)
+            hidden = !hidden
         }
     }
-    return flash
+    // Not quite gone, so that a glance at the wrong moment still finds it
+    return if (hidden) 0.12f else 1f
 }
 
-/** Back and ink of the sign for a camera ahead: quiet, then yellow, and red for a car that comes in too fast. */
+/** The sign of a camera blinks fast on the last 300 metres. */
 @Composable
-fun cameraColors(camera: CameraAhead, fast: Boolean, flash: Boolean): Pair<Color, Color> {
-    val stage = cameraStage(camera.metres)
-    if (stage == null || stage == CameraStage.FAR) return colors.card to colors.ink
-    val red = fast && stage == CameraStage.CLOSE
-    val back = if (red) AlertRed else SignYellow
-    val ink = if (red) Color.White else Color(0xFF201A00)
-    return if (flash) ink to back else back to ink
+fun cameraBlink(camera: CameraAhead?) = blink(camera != null && cameraStage(camera.metres) == CameraStage.CLOSE, 200)
+
+/** Back and ink of the sign for a camera ahead: red on coming into view, yellow on the last kilometre, and red again there for a car that comes in too fast. */
+@Composable
+fun cameraColors(camera: CameraAhead, fast: Boolean): Pair<Color, Color> {
+    return if (fast || camera.metres > CameraStage.NEAR.withinM) AlertRed to Color.White else SignYellow to Color(0xFF201A00)
+}
+
+/** How much of the last kilometre before the camera is left, from 1 down to 0. */
+val CameraAhead.left get() = (metres / CameraStage.NEAR.withinM).coerceIn(0.0, 1.0).toFloat()
+
+/** A red glow around the screen for a car that comes too fast at a camera. */
+@Composable
+fun BoxScope.TooFastGlow(on: Boolean) {
+    if (!on) return
+    val strong = blink(true, 400)
+    Canvas(Modifier.matchParentSize()) {
+        val deep = 46 * density
+        val shades = listOf(AlertRed.copy(alpha = 0.85f * strong), AlertRed.copy(alpha = 0f))
+        drawRect(Brush.verticalGradient(shades, 0f, deep), size = Size(size.width, deep))
+        drawRect(Brush.verticalGradient(shades.reversed(), size.height - deep, size.height), Offset(0f, size.height - deep), Size(size.width, deep))
+        drawRect(Brush.horizontalGradient(shades, 0f, deep), size = Size(deep, size.height))
+        drawRect(Brush.horizontalGradient(shades.reversed(), size.width - deep, size.width), Offset(size.width - deep, 0f), Size(deep, size.height))
+    }
+}
+
+/** Whether the car is over the limit with a camera less than a kilometre ahead. */
+fun tooFastAtCamera(drive: Drive, limit: Limit?): Boolean {
+    val camera = drive.camera ?: return false
+    return drive.gps && camera.metres <= CameraStage.NEAR.withinM && pace(drive.speedKmh, camera.camera.limit ?: limit?.kmh) == Pace.OVER
 }
 
 val CameraAhead.icon get() = if (camera.mobile) R.drawable.ic_barrier_block else R.drawable.ic_device_cctv
-
-const val WATCHED_ROAD = "ถนนนี้มีกล้องหลายจุด"
 
 fun go(c: android.content.Context, tab: Tab) = when (tab) {
     Tab.HOME -> Launch.page(c, Page.HOME)

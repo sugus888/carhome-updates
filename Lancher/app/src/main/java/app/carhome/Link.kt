@@ -18,8 +18,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import java.time.LocalTime
 import kotlin.math.roundToInt
 
@@ -33,14 +37,35 @@ data class Turn(
 object Phone {
     val song = MutableStateFlow<Song?>(null)
     val turn = MutableStateFlow<Turn?>(null)
+    private var demo: Job? = null
+
+    /** Plays the signs of a short drive that is not there. False while the phone itself is guiding. */
+    fun demo(): Boolean {
+        if (demo?.isActive != true && turn.value != null) return false
+        demo?.cancel()
+        demo = CoroutineScope(Dispatchers.Main).launch {
+            var shown: Turn? = null
+            for (next in DemoDrive) {
+                // A real sign has come in between: that one stays
+                if (shown != null && turn.value != shown) return@launch
+                turn.value = next
+                shown = next
+                delay(DEMO_STEP_MS)
+            }
+            turn.compareAndSet(shown, null)
+        }
+        return true
+    }
 }
 
-/** For the voice, which reads "กม." letter by letter. */
-fun spokenDistance(metres: Double): String {
-    val m = (metres / 50).roundToInt() * 50
-    if (m < 1000) return "$m เมตร"
-    return "%.1f".format(java.util.Locale.ROOT, m / 1000.0).removeSuffix(".0") + " กิโลเมตร"
-}
+private const val DEMO_STEP_MS = 3000L
+
+private val DemoDrive = listOf(
+    Triple(Turn(null, "ถนนมิตรภาพ", "เลี้ยวขวา", 90), listOf(800, 400, 150, 20), 12_400),
+    Triple(Turn(null, "ถนนศรีจันทร์", "เบี่ยงซ้าย", -40), listOf(1200, 500, 100), 8_300),
+    Triple(Turn(null, "ถนนหน้าเมือง", "เข้าวงเวียน ออกทางที่ 2", null), listOf(600, 200, 20), 3_100),
+    Triple(Turn(null, "ถนนกลางเมือง", "กลับรถ", 180), listOf(300, 100), 900),
+).flatMap { (sign, metres, left) -> metres.map { m -> sign.copy(metres = m, leftM = left + m, leftS = (left + m) / 12L) } }
 
 fun distance(m: Int) = when {
     m < 50 -> "ข้างหน้านี้"
@@ -49,19 +74,17 @@ fun distance(m: Int) = when {
     else -> "${(m / 1000.0).roundToInt()} กม."
 }
 
-/** The next turn as a card: arrow, distance, road, and when the drive ends. */
+/** The next turn: distance, road and, where there is room, when the drive ends. [large] is for the first page, above the road. */
 @Composable
-fun TurnCard(turn: Turn, modifier: Modifier) = Row(
-    modifier.tile(Color(0xFF0B6B45), 24.dp).padding(18.dp, 12.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
+fun TurnTop(turn: Turn, ends: Boolean, modifier: Modifier, large: Boolean = false) = Row(
+    modifier.tile(Color(0xFF0B6B45), 24.dp).padding(horizontal = if (large) 20.dp else 14.dp), Arrangement.spacedBy(if (large) 16.dp else 10.dp), Alignment.CenterVertically,
 ) {
-    TurnArrow(turn.bend, Modifier.size(64.dp))
+    TurnArrow(turn.bend, Modifier.size(if (large) 88.dp else 56.dp))
     Column(Modifier.weight(1f)) {
-        T(turn.metres?.let { distance(it) } ?: turn.action, 34, color = Color.White, weight = 700)
-        T(turn.road.ifEmpty { turn.action }, 20, color = Color(0xE6FFFFFF), weight = 500)
-    }
-    if (turn.leftM != null || turn.leftS != null) Column(horizontalAlignment = Alignment.End) {
-        turn.leftS?.let { T("ถึง ${LocalTime.now().plusSeconds(it).let { t -> "%02d:%02d".format(t.hour, t.minute) }}", 22, color = Color.White, weight = 600) }
-        turn.leftM?.let { T("อีก ${distance(it)}", 18, color = Color(0xE6FFFFFF)) }
+        T(turn.metres?.let { distance(it) } ?: turn.action, if (large) 50 else 36, color = Color.White, weight = 700)
+        T(turn.road.ifEmpty { turn.action }, if (large) 25 else 20, color = Color(0xE6FFFFFF), weight = 500)
+        val end = listOfNotNull(turn.leftS?.let { "ถึง " + LocalTime.now().plusSeconds(it).let { t -> "%02d:%02d".format(t.hour, t.minute) } }, turn.leftM?.let { "อีก ${distance(it)}" })
+        if (ends && end.isNotEmpty()) T(end.joinToString(" · "), if (large) 21 else 19, color = Color(0xE6FFFFFF))
     }
 }
 

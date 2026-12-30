@@ -1764,6 +1764,11 @@ class AapService : Service() {
                         // count failures where they happen (CommManager.onUsbHandshakeEnded).
                     }
                     is CommManager.ConnectionState.Disconnected -> {
+                        if (state.hadPhysicalConnection) {
+                            val lasted = if (projectingSinceMs == 0L) 0L else (SystemClock.elapsedRealtime() - projectingSinceMs) / 1000
+                            app.carhome.Diary.add("session ended by ${state.endedBy} after ${lasted}s, reason=${state.reason} " +
+                                "clean=${state.isClean} exit=${state.isUserExit} byHand=$sessionEndedByHand formed=${state.reachedSsl} over=${state.transport}")
+                        }
                         CarLink.onSessionEnded()
                         // Before any wireless re-arm can poke the phone.
                         endHandsFreeHold("the session ended", disconnectReachedSsl = state.reachedSsl)
@@ -3658,6 +3663,8 @@ class AapService : Service() {
 
         if (pause) {
             wirelessPausedForSettings = true
+            // CarHome waits for the phone by itself: a look at the settings must not end that for good.
+            if (com.andrerinas.openheadunit.connection.ConnectionStageTracker.stage.value != null) wirelessRearmPendingForSettings = true
             releaseParkedHct()
             // A recreate or a permission prompt can have scheduled one; it must not fire now.
             settingsRearmJob?.cancel()

@@ -805,7 +805,14 @@ object HeadUnitScreenConfig {
             getNegotiatedWidth() - getWidthMargin(), getNegotiatedHeight() - getHeightMargin(),
             getPixelAspectRatioE4(), captured.dpiFloorOverride, screenWidthPx, screenHeightPx,
             DisplayLayoutPolicy.Pane.fromStored(captured.dpiAutoLayout)
-        )
+        ).let {
+            // Beside CarHome's strip the picture is small, so everything in it is drawn larger; the phone lays it out for
+            // fewer dp. Below 400 dp of width its cards no longer fit.
+            val size = app.carhome.Car.config.value.phoneSize
+            if (size == 100) return@let it
+            val most = maxOf(it.announced, (getNegotiatedWidth() - getWidthMargin()) * 160 / 400)
+            it.copy(announced = (it.announced * size / 100).coerceAtMost(most))
+        }
     }
 
     @Synchronized

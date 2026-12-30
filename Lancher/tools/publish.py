@@ -75,7 +75,7 @@ def main():
         assert f"name='app.carhome' versionCode='{version}'" in badging, badging[:200]
         # Pictures of others, for one's own box only
         with zipfile.ZipFile(APK) as z:
-            assert not [n for n in z.namelist() if n.startswith("assets/provinces/")], "Built with private pictures"
+            assert not [n for n in z.namelist() if n.startswith("assets/provinces/") or n == "assets/plate.txt"], "Built with private files"
         # Android refuses an update with another key, and the only cure is to remove the app and its trips
         dist = ROOT / "dist"
         dist.mkdir(exist_ok=True)

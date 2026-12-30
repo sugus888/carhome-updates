@@ -66,6 +66,22 @@ class TripTest {
         assertEquals(before, tracker.trip)
     }
 
+    @Test fun openingShowOnlyAfterStartOrSleep() {
+        assertFalse("never left", Intro.startsAnew(-1, 9_000_000))
+        assertFalse("hours on the map, awake", Intro.startsAnew(5_000, 5_000))
+        assertTrue("parked for a while", Intro.startsAnew(5_000, 5_000 + 11 * 60_000L))
+    }
+
+    @Test fun skyFollowsWeatherAndSun() {
+        assertEquals(SkyKind.CLEAR, skyKind(0)); assertEquals(SkyKind.DRIZZLE, skyKind(61)); assertEquals(SkyKind.RAIN, skyKind(65)); assertEquals(SkyKind.STORM, skyKind(95))
+        assertNull(skyKind(42))
+        for (code in 0..99) if (skyText(code) != null) assertNotNull("$code has words but no look", skyKind(code))
+        fun red(utc: String) = redness(sunHeight(13.75, 100.5, Instant.parse(utc).toEpochMilli()))
+        assertEquals("noon", 0f, red("2026-12-28T05:00:00Z"), 0f)
+        assertEquals("midnight", 0f, red("2026-12-28T17:00:00Z"), 0f)
+        assertTrue("sunset", red("2026-12-28T10:55:00Z") > 0.7f)
+    }
+
     @Test fun bangkokDaylight() {
         fun day(utc: String) = isDaylight(13.75, 100.5, Instant.parse(utc).toEpochMilli())
         // 28 Dec: sunrise about 06:41, sunset about 17:58 local (UTC+7)
@@ -91,9 +107,22 @@ class TripTest {
     @Test fun cameraWarningHasThreeStages() {
         assertEquals(
             listOf(null, CameraStage.FAR, CameraStage.FAR, CameraStage.NEAR, CameraStage.NEAR, CameraStage.CLOSE, CameraStage.CLOSE),
-            listOf(5001.0, 5000.0, 3001.0, 3000.0, 1001.0, 1000.0, 0.0).map { cameraStage(it) },
+            listOf(3001.0, 3000.0, 1001.0, 1000.0, 301.0, 300.0, 0.0).map { cameraStage(it) },
         )
-        assertEquals(listOf("5 กิโลเมตร", "4.8 กิโลเมตร", "1 กิโลเมตร", "950 เมตร"), listOf(4990.0, 4800.0, 990.0, 940.0).map { spokenDistance(it) })
+    }
+
+    @Test fun beepsStayCleanOnTopOfMusic() {
+        for (b in Beep.entries) {
+            val sound = beeps(b.times, b.hertz)
+            assertTrue(sound.maxOf { kotlin.math.abs(it.toInt()) } in 10_000..14_000)
+            assertEquals("no click at the start", 0, sound.first().toInt())
+            // No step larger than the tone itself makes
+            val most = 2 * Math.PI * b.hertz / BEEP_RATE * 0.4 * Short.MAX_VALUE * 1.1
+            assertTrue(b.name, sound.toList().zipWithNext().all { (x, y) -> kotlin.math.abs(y - x) <= most })
+            // As many tones as asked for: each one starts out of silence
+            val loud = sound.toList().chunked(BEEP_RATE / 100) { part -> part.any { it.toInt() != 0 } }
+            assertEquals(b.times, loud.indices.count { loud[it] && (it == 0 || !loud[it - 1]) })
+        }
     }
 
     @Test fun fuelGauge() {
@@ -115,5 +144,40 @@ class TripTest {
         assertEquals("east", 90f, drive(null), 1f)
         assertEquals("a chip stuck at north", 90f, drive(0f), 1f)
         assertEquals("a working chip is believed", 80f, drive(80f), 0f)
+    }
+
+    @Test fun ownerAwayIsToldInWords() {
+        assertEquals("เจ้าของเพิ่งออกไปไม่ถึง 1 นาที", awayText(0))
+        assertEquals("เจ้าของออกไปแล้ว 59 นาที", awayText(59))
+        assertEquals("เจ้าของออกไปแล้ว 1 ชม. 5 นาที", awayText(65))
+    }
+
+    @Test fun signalsAreNeverGuessed() {
+        assertEquals(listOf(0, 1, 1, 2, 3, 4), listOf(gpsBars(false, 3f), gpsBars(true, null), gpsBars(true, 40f), gpsBars(true, 20f), gpsBars(true, 10f), gpsBars(true, 4f)))
+        assertEquals(listOf(null, 0, 60, 100), listOf(fromFive(-1, 100), fromFive(0, 100), fromFive(3, 100), fromFive(5, 100)))
+        assertEquals(4, fromFive(5, 4))
+    }
+
+    @Test fun carTurnsWithTheRoad() {
+        // The map decides in a wide curve, the car itself at a junction
+        org.junit.Assert.assertEquals(0.002f, bendShown(0.002f, 0.004f), 0f)
+        org.junit.Assert.assertEquals(-0.05f, bendShown(0.001f, -0.05f), 0f)
+        org.junit.Assert.assertEquals(0.001f, bendShown(0f, 0.001f), 0f)
+        org.junit.Assert.assertEquals(0f, carTurn(0.0001f), 0f)
+        org.junit.Assert.assertTrue(carTurn(0.002f) in 2.5f..4f && carTurn(-0.1f) >= -12f && carTurn(-0.1f) < -10f)
+        // Turned to the right, the back of the car swings to the left and its right corner comes nearer
+        val at = onTurned(androidx.compose.ui.geometry.Offset(0f, 67f), 10f, 750f)
+        org.junit.Assert.assertTrue(at.x < -30 && slant(10f, 750f) > 0)
+        org.junit.Assert.assertEquals(67f, onTurned(androidx.compose.ui.geometry.Offset(0f, 67f), 0f, 750f).y, 0.01f)
+    }
+
+    @Test
+    fun speedingUpFillsTheBarBeforeBraking() {
+        assertEquals(1f, accelShare(1.5), 0.001f)
+        assertEquals(0.5f, accelShare(0.75), 0.001f)
+        assertEquals(-0.75f, accelShare(-1.5), 0.001f)
+        assertEquals(-1f, accelShare(-2.0), 0.001f)
+        assertEquals(1f, accelShare(4.0), 0.001f)
+        assertEquals(0f, accelShare(0.0), 0.001f)
     }
 }

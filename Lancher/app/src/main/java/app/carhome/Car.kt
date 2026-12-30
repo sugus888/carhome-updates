@@ -34,9 +34,12 @@ enum class Backdrop(val label: String, val day: Int, val night: Int) {
 }
 
 /** What is shown beside the panel. */
-enum class Side { MAP, VIDEO, TRAFFIC }
+enum class Side { MAP, VIDEO, TRAFFIC, NAV }
 
-enum class Slot(val title: String) { MAP("เลือกแอปนำทาง"), PHONE_LINK("เลือกแอป Android Auto / CarPlay"), FAVOURITE("เลือกแอปโปรด"),
+/** What stands beside the strip on the map page: the phone's Android Auto, or a web map without a phone; or an app of this box. */
+enum class RightSide { MAP, APP }
+
+enum class Slot(val title: String) { MAP("เลือกแอปนำทาง"), PHONE_LINK("เลือกแอป Android Auto / CarPlay"), FAVOURITE("เลือกแอปโปรด"), NAV("เลือกแอปที่เปิดคู่แถบซ้าย"),
     KEY1("เลือกแอปสำหรับปุ่มที่ 1"), KEY2("เลือกแอปสำหรับปุ่มที่ 2"), KEY3("เลือกแอปสำหรับปุ่มที่ 3"), KEY4("เลือกแอปสำหรับปุ่มที่ 4");
 
     /** Which key at the bottom of the first page this is for; negative for the others. */
@@ -47,8 +50,10 @@ enum class Slot(val title: String) { MAP("เลือกแอปนำทา�
 enum class HomeKey(val title: String, val icon: Int, val color: Long) {
     PHONE("โทรศัพท์", R.drawable.ic_phone_solid, 0xFF2A9F4E),
     ASSISTANT("ผู้ช่วย", R.drawable.ic_microphone, 0xFF3A4A8C),
-    GAUGE("เกจ", R.drawable.ic_gauge, 0xFF8A5A1F),
+    APPS("แอป", R.drawable.ic_layout_grid, 0xFF3C474B),
+    LINK("Android Auto", R.drawable.ic_auto, 0xFF1D66AE),
     CAR("ข้อมูลรถ", R.drawable.ic_car, 0xFF37434A),
+    NAV("แอปคู่แถบ", R.drawable.ic_map_2, 0xFF1D66AE),
 }
 
 data class Config(
@@ -65,17 +70,32 @@ data class Config(
     /** The light under the car. */
     val glow: Paint = Paint.RED,
     val backdrop: Backdrop = Backdrop.CITY,
+    val sky: SkyPick = SkyPick.AUTO,
     /** Google's live traffic instead of the offline map on the first page. */
     val traffic: Boolean = false,
-    val cameraVoice: Boolean = true,
-    /** Width of the strip beside the map, on a screen 720 units high. */
-    val panel: Int = PANEL_WIDTH,
+    val right: RightSide = RightSide.MAP,
     val plate: Plate = Plate(),
     /** Apps under the strip, by package name. */
     val favourites: List<String> = emptyList(),
     /** The keys at the bottom of the first page: a [HomeKey] by name, or the package of an app. */
-    val keys: List<String> = HomeKey.entries.map { it.name },
+    val keys: List<String> = HomeKey.entries.take(HOME_KEYS).map { it.name },
+    /** Beeps when the car is too fast, or a lower limit is near. */
+    val speedSound: Boolean = true,
+    /** Size of what Android Auto draws, in percent of the usual. */
+    val phoneSize: Int = 130,
+    /** The app for [RightSide.APP]; null for Amap, if it is there. */
+    val navPkg: String? = null,
+    /** Where the car's own figures come from: "bt:" with an address, "tcp:" with host and port, [Obd.GUESS] or [Obd.DEMO]. */
+    val obd: String? = null,
+    val gauges: List<List<GaugeSpec>> = listOf(FirstGauges),
+    val gaugeFace: GaugeFace = GaugeFace.WHITE,
+    /** Sends the diary by itself; see [Report]. Off until switched on, because anybody can install this app. */
+    val report: Boolean = false,
+    val pet: Pet = Pet(),
 )
+
+/** How many keys of one's own the first page has room for. */
+const val HOME_KEYS = 4
 
 data class Totals(
     val month: String = "",
@@ -100,6 +120,11 @@ data class Drive(
     /** What the map says, also where the user knows better. */
     val mapLimit: Int? = null,
     val lanes: Lanes? = null,
+    /** How the road bends ahead, or the car turns where the map does not say: 1 / radius in metres, positive to the right. */
+    val bend: Float = 0f,
+    /** How hard the car is turning, positive to the right. */
+    val sideG: Float = 0f,
+    val lower: LimitAhead? = null,
     /** Straight distance to the closest known camera, so that it shows when the warnings have nothing to warn of. */
     val camera: CameraAhead? = null,
 )
@@ -127,9 +152,15 @@ object Car {
     fun init(context: Context) {
         prefs = context.getSharedPreferences("car", Context.MODE_PRIVATE)
         Sound.init(context)
+        Diary.init(context)
         config.value = readConfig()
         totals.value = readTotals()
         ProvinceArt.init(context)
+        // A build for one's own box may bring the plate along. Only once, so that it can still be taken off
+        if (!prefs.getBoolean("ownPlate", false)) ownPlate(context)?.let { own ->
+            prefs.edit().putBoolean("ownPlate", true).apply()
+            if (config.value.plate.number.isEmpty()) edit { it.copy(plate = own) }
+        }
         signs = prefs.getStringSet("signs", emptySet())!!.mapNotNull { Sign.parse(it) }
     }
 
@@ -141,10 +172,14 @@ object Car {
             .putInt("limit", c.limitKmh ?: 0).putInt("tank", c.tankLitres).putBoolean("camSound", c.cameraSound)
             .putString("theme", c.theme.name)
             .putBoolean("mapFirst", c.openMapAtStart).putBoolean("mapMoving", c.mapWhenMoving)
-            .putString("accent", c.accent.name).putString("glow", c.glow.name).putString("backdrop", c.backdrop.name)
-            .putBoolean("traffic", c.traffic).putBoolean("camVoice", c.cameraVoice).putInt("panel", c.panel)
+            .putString("accent", c.accent.name).putString("glow", c.glow.name).putString("backdrop", c.backdrop.name).putString("sky", c.sky.name)
+            .putBoolean("traffic", c.traffic).putString("right", c.right.name)
             .putString("plate", c.plate.number).putString("province", c.plate.province)
-            .putString("favourites", c.favourites.joinToString(",")).putString("keys", c.keys.joinToString(","))
+            .putString("favourites", c.favourites.joinToString(",")).putString("keys", c.keys.joinToString(",")).putBoolean("keysLink", true)
+            .putBoolean("speedVoice", c.speedSound).putInt("phoneSize", c.phoneSize).putString("nav", c.navPkg)
+            .putString("obd", c.obd).putString("gauges", gaugesText(c.gauges)).putString("gaugeFace", c.gaugeFace.name)
+            .putBoolean("report", c.report)
+            .putString("petName", c.pet.name).putString("petKind", c.pet.kind.name).putInt("petAir", c.pet.airC).putBoolean("petTold", c.pet.told)
             .apply()
     }
 
@@ -152,6 +187,7 @@ object Car {
         when (slot) {
             Slot.MAP -> it.copy(mapPkg = pkg)
             Slot.PHONE_LINK -> it.copy(linkPkg = pkg)
+            Slot.NAV -> it.copy(navPkg = pkg, right = RightSide.APP)
             Slot.FAVOURITE -> it.copy(favourites = (it.favourites + pkg).distinct().take(MAX_FAVOURITES))
             else -> it.copy(keys = it.keys.toMutableList().also { k -> k[slot.key] = pkg })
         }
@@ -261,10 +297,18 @@ object Car {
             Paint.entries.find { it.name == prefs.getString("accent", "") } ?: d.accent,
             Paint.entries.find { it.name == prefs.getString("glow", "") } ?: d.glow,
             Backdrop.entries.find { it.name == prefs.getString("backdrop", "") } ?: d.backdrop,
-            prefs.getBoolean("traffic", d.traffic), prefs.getBoolean("camVoice", d.cameraVoice), prefs.getInt("panel", d.panel),
+            SkyPick.entries.find { it.name == prefs.getString("sky", "") } ?: d.sky,
+            prefs.getBoolean("traffic", d.traffic), RightSide.entries.find { it.name == prefs.getString("right", "") } ?: d.right,
             Plate(prefs.getString("plate", "")!!, prefs.getString("province", "")!!),
             prefs.getString("favourites", "")!!.split(",").filter { it.isNotEmpty() },
-            prefs.getString("keys", "")!!.split(",").takeIf { it.size == d.keys.size } ?: d.keys,
+            prefs.getString("keys", "")!!.split(",").map {
+                // The key for the car's data became the one for Android Auto; who picks the old one again keeps it
+                if (it == "GAUGE") HomeKey.APPS.name else if (it == HomeKey.CAR.name && !prefs.getBoolean("keysLink", false)) HomeKey.LINK.name else it
+            }.takeIf { it.size == d.keys.size } ?: d.keys,
+            prefs.getBoolean("speedVoice", d.speedSound), prefs.getInt("phoneSize", d.phoneSize), prefs.getString("nav", null),
+            prefs.getString("obd", null), readGauges(prefs.getString("gauges", "")!!),
+            GaugeFace.entries.find { it.name == prefs.getString("gaugeFace", "") } ?: d.gaugeFace, prefs.getBoolean("report", d.report),
+            Pet(prefs.getString("petName", d.pet.name)!!, PetKind.entries.find { it.name == prefs.getString("petKind", "") } ?: d.pet.kind, prefs.getInt("petAir", d.pet.airC), prefs.getBoolean("petTold", false)),
         )
     }
 
@@ -273,5 +317,5 @@ object Car {
         return Totals(prefs.getString("month", "")!!, num("monthKm") ?: 0.0, num("odoKm") ?: 0.0, num("fillOdoKm"), num("kmPerLitre"))
     }
 
-    private const val NEW_TRIP_AFTER_MS = 2 * 3_600_000L
+    private const val NEW_TRIP_AFTER_MS = 5 * 3_600_000L
 }

@@ -70,6 +70,13 @@ class CarHomeReceiver(private val owner: App) : PhoneReceiver {
         return true
     }
 
+    override fun assistant(): Boolean {
+        val phone = App.provide(owner).commManager
+        if (phone.connectionState.value !is ConnectionState.TransportStarted) return false
+        phone.sendToggleVoiceAssistant()
+        return true
+    }
+
     override fun settings(c: Context) =
         c.startActivity(Intent(c, com.andrerinas.openheadunit.main.SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 

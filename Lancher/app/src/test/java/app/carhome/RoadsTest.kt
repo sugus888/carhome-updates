@@ -1,6 +1,7 @@
 package app.carhome
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -56,7 +57,10 @@ class RoadsTest {
         println("wrong signs: ${wrong.size} of ${spots.size}")
         assertTrue("${wrong.size} wrong, e.g. ${wrong.take(5)}", wrong.size <= 10)
         val cams = File("src/main/assets/cameras.csv").readLines().mapNotNull { Camera.parse(it) }
-        assertEquals(94, cams.count { !it.mobile })
+        assertEquals(110, cams.count { !it.mobile })
+        val m6 = cams.filter { it.motorway == true }
+        assertEquals(16, m6.size)
+        assertTrue("M6 cameras stand on the M6", m6.all { r.find(it.lat, it.lon, it.heading!!.toDouble())?.watched == true })
         assertEquals(10, cams.count { it.mobile })
         assertEquals("the M6 trial limit", Limit(80, watched = true), r.find(14.77794, 101.52266, 15.0))
         assertTrue(cams.all { it.lat in 5.0..21.0 && it.lon in 97.0..106.0 })
@@ -71,18 +75,23 @@ class RoadsTest {
         assertNull("too far", cameraAhead(list, 13.745, 100.5, 0.0, 600.0))
         assertNull("parallel road", cameraAhead(list, 13.75, 100.503, 0.0, 600.0))
         assertEquals(cam, Camera.parse(cam.toCsv()))
+        val toll = cam.copy(motorway = true)
+        assertEquals(toll, Camera.parse(toll.toCsv()))
+        assertNull("on the highway beside the motorway", cameraAhead(listOf(toll), 13.75, 100.5, 0.0, 600.0, motorway = false))
+        assertEquals(toll, cameraAhead(listOf(toll), 13.75, 100.5, 0.0, 600.0, motorway = true)?.camera)
+        assertEquals("not known which road", toll, cameraAhead(listOf(toll), 13.75, 100.5, 0.0, 600.0)?.camera)
     }
 
     @Test fun cameraStaysThroughBendsUntilPassed() {
         val cam = Camera(13.80, 100.5, heading = 0)
         val watch = CameraWatch()
         fun at(lat: Double, heading: Double = 0.0, lon: Double = 100.5, speed: Double = 90.0) = watch.onFix(listOf(cam), lat, lon, heading, speed)
-        assertNull("more than 5 km", at(13.750))
-        assertNull("seen once", at(13.757))
-        assertNull("seen twice", at(13.7573))
-        assertEquals(4720.0, at(13.7576)!!.metres, 30.0)
-        assertEquals("a bend that points elsewhere", cam, at(13.765, heading = 70.0)?.camera)
-        assertEquals("waiting at a light", cam, at(13.765, speed = 0.0)?.camera)
+        assertNull("more than 3 km", at(13.770))
+        assertNull("seen once", at(13.7740))
+        assertNull("seen twice", at(13.7743))
+        assertEquals(2824.0, at(13.7746)!!.metres, 30.0)
+        assertEquals("a bend that points elsewhere", cam, at(13.776, heading = 70.0)?.camera)
+        assertEquals("waiting at a light", cam, at(13.776, speed = 0.0)?.camera)
         assertEquals("almost there", 111.0, at(13.799)!!.metres, 3.0)
         assertNull("passed", at(13.801))
     }
@@ -90,9 +99,9 @@ class RoadsTest {
     @Test fun cameraIsDroppedWhenTheCarTurnsOff() {
         val cam = Camera(13.80, 100.5)
         val watch = CameraWatch()
-        for (n in 0..3) watch.onFix(listOf(cam), 13.765 + n * 0.0003, 100.5, 0.0, 90.0)
-        assertEquals(cam, watch.onFix(listOf(cam), 13.766, 100.501, 90.0, 90.0)?.camera)
-        assertNull(watch.onFix(listOf(cam), 13.766, 100.52, 90.0, 90.0))
+        for (n in 0..3) watch.onFix(listOf(cam), 13.776 + n * 0.0003, 100.5, 0.0, 90.0)
+        assertEquals(cam, watch.onFix(listOf(cam), 13.777, 100.501, 90.0, 90.0)?.camera)
+        assertNull(watch.onFix(listOf(cam), 13.777, 100.52, 90.0, 90.0))
     }
 
     @Test fun checkpointsAreKeptApart() {
@@ -135,13 +144,40 @@ class RoadsTest {
         assertEquals(0f, speedTarget(Drive(gps = false, speedKmh = 50.0)))
     }
 
-    @Test fun dividerKeepsRoomOnBothSides() {
-        assertEquals(560, panelWidth(560, 1280))
-        assertEquals(380, panelWidth(100, 1280))
-        assertEquals(793, panelWidth(1200, 1280))
-        assertEquals("the equal split pulls", 640, panelWidth(630, 1280, snap = true))
-        assertEquals(560, panelWidth(570, 1280, snap = true))
-        assertEquals(600, panelWidth(600, 1280, snap = true))
-        assertEquals(634, panelWidth(900, 1024))
+    @Test fun aMovedCameraKeepsItsDirectionAndLimit() {
+        val moved = Camera(14.66, 101.45, 51, 80, confirmed = false, motorway = true).movedTo(14.662, 101.452)
+        assertEquals(Camera(14.662, 101.452, 51, 80, confirmed = true, mine = true, motorway = true), moved)
+        assertEquals(moved, Camera.parse(moved.toCsv(), mine = true))
+    }
+
+    @Test fun nearestCameraIsOnTheDriversSide() {
+        val coming = Camera(14.6601, 101.45, 233)
+        val mine = Camera(14.662, 101.45, 51)
+        assertEquals(mine, nearestCamera(listOf(coming, mine), 14.66, 101.45, 45.0))
+        assertNull(nearestCamera(listOf(coming), 14.66, 101.45, 45.0))
+        assertEquals(coming, nearestCamera(listOf(coming, mine), 14.66, 101.45, null))
+    }
+
+    @Test fun plateOfAPrivateBuild() {
+        assertEquals(Plate("1กก 1234", "ขอนแก่น"), readPlate("1กก 1234\r\nขอนแก่น\n"))
+        assertEquals(Plate("1กก 1234"), readPlate("1กก 1234"))
+        assertNull(readPlate("\n"))
+    }
+
+    @Test fun theSongShownIsTheOnePlaying() {
+        fun who(now: String?, vararg playing: String) = whoPlays(now, listOf("youtube", "bluetooth"), { a, b -> a == b }) { it in playing }
+        assertEquals("starting over Bluetooth takes over from a paused video", "bluetooth", who("youtube", "bluetooth"))
+        assertEquals("youtube", who("youtube", "youtube", "bluetooth"))
+        assertEquals("a pause changes nothing", "bluetooth", who("bluetooth"))
+        assertEquals("youtube", who("gone"))
+        assertNull(whoPlays("x", emptyList<String>(), { a, b -> a == b }) { true })
+    }
+
+    @Test fun linkAppsOfTheBoxAreKnownByName() {
+        assertTrue(isLinkApp("com.example.box", "CarPlay"))
+        assertTrue(isLinkApp("com.zjinnova.zlink", "ZLINK"))
+        assertTrue(isLinkApp("com.example.a", "Car Kit"))
+        assertFalse(isLinkApp("com.google.android.apps.maps", "Maps"))
+        assertFalse(isLinkApp("com.android.settings", "Settings"))
     }
 }

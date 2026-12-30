@@ -31,7 +31,14 @@ import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-enum class Page { HOME, MAP, VIDEO, TRIP, GAUGE, APPS, SETTINGS, PICK, CAR, REST, LINK, SOUND }
+enum class Page {
+    HOME, MAP, VIDEO, TRIP, GAUGE, APPS, SETTINGS, PICK, CAR, REST, LINK, SOUND, PET,
+
+    /** The map page with an app of this box beside the strip; see [RightSide.APP]. */
+    NAV;
+
+    val isMap get() = this == MAP || this == NAV
+}
 
 fun Activity.fullScreen() {
     if (Build.VERSION.SDK_INT >= 30) {
@@ -46,9 +53,32 @@ fun Activity.fullScreen() {
     }
 }
 
+/** The pages behind the one on screen, for the key that goes back. */
+class Trail {
+    private val pages = ArrayDeque<Page>()
+
+    /** [from] is left for [to]. The first page is where every way ends, and a list to choose from is no place to return to. */
+    fun leave(from: Page, to: Page) {
+        if (to == Page.HOME) pages.clear() else if (from != to && from != Page.PICK) pages.addLast(from)
+        if (pages.size > 20) pages.removeFirst()
+    }
+
+    fun back(): Page = pages.removeLastOrNull() ?: Page.HOME
+}
+
 class HomeActivity : ComponentActivity() {
-    private var page by mutableStateOf(Page.HOME)
-    private val web by lazy { WebPages(this) }
+    private var shown by mutableStateOf(Page.HOME)
+    private val trail = Trail()
+    private var page
+        get() = shown
+        set(to) {
+            // The map page is one page to the user, whatever stands beside the strip
+            if (!(shown.isMap && to.isMap)) trail.leave(shown, to)
+            shown = to
+        }
+    private var visible = false
+    private var webUsed = false
+    private val web by lazy { WebPages(this).also { webUsed = true } }
     private var slot by mutableStateOf(Slot.MAP)
 
     /** Bumped on every return to this screen so permission rows and the app list refresh. */
@@ -63,48 +93,40 @@ class HomeActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         fullScreen()
-        if (!readPage(intent)) page = startPage()
+        // Asked for from the phone's map: the app was open already, so no show
+        if (readPage(intent)) Intro.end() else page = startPage()
+        if (page != Page.HOME) Intro.end()
         setContent {
             CarTheme(1280) {
                 BackHandler {
                     val side = when (page) { Page.MAP -> Side.MAP; Page.VIDEO -> Side.VIDEO; else -> null }
-                    if (side == null || !web.back(side)) page = Page.HOME
-                }
-                val tab = { t: Tab ->
-                    when (t) {
-                        Tab.HOME -> page = Page.HOME
-                        Tab.TRIP -> page = Page.TRIP
-                        Tab.GAUGE -> page = Page.GAUGE
-                        else -> go(this, t)
-                    }
+                    if (side == null || !web.back(side)) goBack()
                 }
                 when (page) {
                     Page.MAP -> BesidePage(web, Side.MAP)
                     Page.VIDEO -> BesidePage(web, Side.VIDEO)
-                    Page.LINK -> LinkPage { page = Page.HOME }
-                    Page.SOUND -> SoundPage {
-                        if (Launch.receiver?.state?.value == LinkState.CONNECTED) Launch.page(this, Page.MAP)
-                        page = Page.HOME
-                    }
+                    Page.NAV -> NavPage { slot = Slot.NAV; page = Page.PICK }
+                    Page.LINK -> LinkPage(::goBack)
+                    Page.SOUND -> SoundPage(::goBack)
                     Page.HOME -> HomePage(web, visit, { slot = it; page = Page.PICK }) { page = it }
-                    Page.TRIP -> TripPage(tab)
-                    Page.GAUGE -> GaugePage(tab)
-                    Page.APPS -> AppsPage("แอปทั้งหมด", visit, back = { page = Page.HOME }, settings = { page = Page.SETTINGS }) { Launch.app(this, it) }
-                    Page.PICK -> AppsPage(slot.title, visit, back = { page = Page.HOME }) { pkg ->
+                    Page.TRIP -> TripPage()
+                    Page.GAUGE -> GaugePage()
+                    Page.APPS -> AppsPage("แอปทั้งหมด", visit, back = ::goBack, settings = { page = Page.SETTINGS }) { Launch.app(this, it) }
+                    Page.PICK -> AppsPage(slot.title, visit, back = ::goBack) { pkg ->
                         Car.choose(slot, pkg)
                         if (slot == Slot.FAVOURITE) Launch.page(this, Page.MAP) // back to the strip it was added to
+                        else if (slot == Slot.NAV) goBack()
                         else if (slot.key >= 0) page = Page.HOME // to see it on its key
                         else {
                             Launch.app(this, pkg)
                             page = Page.HOME
                         }
                     }
-                    Page.REST -> RestPage {
-                        if (Launch.receiver?.state?.value == LinkState.CONNECTED) Launch.page(this, Page.MAP)
-                        page = Page.HOME
-                    }
-                    Page.CAR -> CarPage { page = Page.HOME }
-                    Page.SETTINGS -> SettingsPage(visit, ::askPermissions, { page = Page.HOME }, { page = Page.CAR }) { slot = it; page = Page.PICK }
+                    Page.REST -> RestPage(::goBack)
+                    // Android Auto may have come up behind the sign
+                    Page.PET -> PetPage { if (Launch.receiver?.state?.value == LinkState.CONNECTED) Launch.page(this, Page.MAP) else goBack() }
+                    Page.CAR -> CarPage(::goBack)
+                    Page.SETTINGS -> SettingsPage(visit, ::askPermissions, ::goBack, { page = Page.CAR }) { slot = it; page = Page.PICK }
                 }
             }
         }
@@ -120,6 +142,7 @@ class HomeActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        Beside.asked(this)
         // The Home button carries no page: always land somewhere predictable
         if (!readPage(intent)) page = Page.HOME
     }
@@ -127,14 +150,33 @@ class HomeActivity : ComponentActivity() {
     private fun startPage() = if (Car.config.value.openMapAtStart && Launch.openMap == null) Page.MAP else Page.HOME
 
     override fun onDestroy() {
-        web.close()
+        if (webUsed) web.close()
         super.onDestroy()
     }
 
+    /** To the page before this one. The phone's map is a screen of its own, which [Launch.page] opens while there is a phone. */
+    fun goBack() {
+        val to = trail.back()
+        shown = to
+        if (to == Page.MAP) Launch.page(this, Page.MAP)
+    }
+
+    fun open(to: Page, of: Slot?) {
+        of?.let { slot = it }
+        page = to
+    }
+
     private fun readPage(i: Intent): Boolean {
+        // Back from the phone's map: whatever was open here before it came
+        if (i.getBooleanExtra("back", false)) {
+            if (page.isMap) goBack()
+            return true
+        }
         val wanted = Page.entries.find { it.name == i.getStringExtra("page") } ?: return false
         Slot.entries.find { it.name == i.getStringExtra("slot") }?.let { slot = it }
-        page = wanted
+        // Asked for from the phone's map, which lay over this screen: there the way back leads
+        if (!visible && Launch.receiver?.state?.value == LinkState.CONNECTED) shown = Page.MAP
+        page = if (wanted == Page.MAP && Launch.besideApp(this)) Page.NAV else wanted
         return true
     }
 
@@ -148,12 +190,31 @@ class HomeActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        Intro.arrive()
+        visible = true
+        if (page == Page.HOME) Intro.arrive()
+        if (webUsed) web.resume()
+    }
+
+    /**
+     * The phone's map has come over the sign for the pet. It has to come up, because the link only runs once it is
+     * there: kept away, a link stays half open and no later one is let in. So the sign returns over it.
+     */
+    private fun signBack(tries: Int = 15) {
+        window.decorView.postDelayed({
+            if (visible || !Launch.signUp) return@postDelayed
+            if (Launch.receiver?.state?.value == LinkState.CONNECTED) {
+                startActivity(Intent(this, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("page", Page.PET.name))
+            } else if (tries > 0) signBack(tries - 1)
+        }, 1500)
     }
 
     override fun onStop() {
         super.onStop()
+        visible = false
+        if (Launch.signUp) signBack()
+        Beside.covered()
         Intro.leave()
+        if (webUsed) web.pause()
     }
 
     override fun onTopResumedActivityChanged(top: Boolean) {
@@ -226,6 +287,7 @@ private fun SettingsPage(visit: Int, askPermissions: () -> Unit, back: () -> Uni
         c.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName == c.packageName
     }
     val update = Updates.state.collectAsState().value
+    val sent = Report.state.collectAsState().value
     val sound by Sound.eq.collectAsState()
     var plateOpen by remember { mutableStateOf(false) }
     if (plateOpen) return PlatePage { plateOpen = false }
@@ -272,8 +334,23 @@ private fun SettingsPage(visit: Int, askPermissions: () -> Unit, back: () -> Uni
             )
             row(
                 "ความจุถังน้ำมัน" to "${config.tankLitres} ลิตร", { tankOpen = true },
-                "เสียงเตือนกล้อง" to if (!config.cameraSound) "ปิด" else if (config.cameraVoice) "ติ๊ดและเสียงพูด" else "ติ๊ดอย่างเดียว",
-                { Car.edit { if (!it.cameraSound) it.copy(cameraSound = true, cameraVoice = true) else if (it.cameraVoice) it.copy(cameraVoice = false) else it.copy(cameraSound = false) } },
+                "เสียงเตือนกล้อง" to yes(config.cameraSound), { Car.edit { it.copy(cameraSound = !it.cameraSound) } },
+            )
+            row(
+                "เตือนเมื่อขับเร็วเกิน" to yes(config.speedSound), { Car.edit { it.copy(speedSound = !it.speedSound) } },
+                "ขนาดตัวหนังสือ Android Auto" to when (config.phoneSize) { 100 -> "ปกติ"; 130 -> "ใหญ่"; 160 -> "ใหญ่มาก"; else -> "${config.phoneSize}%" } + " (ต่อมือถือใหม่เพื่อใช้)",
+                { Car.edit { it.copy(phoneSize = when (it.phoneSize) { 100 -> 130; 130 -> 160; else -> 100 }) } },
+            )
+            row(
+                "แอปคู่แถบซ้าย" to (navApp(c)?.let { appLabel(c, it) } ?: "แตะเพื่อเลือก"), { pick(Slot.NAV) },
+                "บันทึกอาการของกล่อง" to "ส่งให้คนแก้แอป", { Diary.share(c) },
+            )
+            row(
+                "ส่งบันทึกอาการเอง" to if (!config.report) "ปิด แตะเพื่อเปิด" else "เปิด" + sent.let { if (it.isEmpty()) "" else " · $it" }, {
+                    Car.edit { it.copy(report = !it.report) }
+                    Report.send(c, null, now = true)
+                },
+                "ทดสอบป้ายนำทาง" to "แตะเพื่อลอง", { if (Phone.demo()) back() },
             )
             row(
                 "ทดสอบเตือนกล้อง" to "แตะเพื่อลอง", { if (DriveService.demo()) back() else askPermissions() },

@@ -272,6 +272,7 @@ object AppLog {
 
     private fun log(priority: Int, msg: String) {
         ringBuffer.record(priorityChar(priority), TAG, msg)
+        if (priority >= Log.INFO) app.carhome.Diary.report(msg)
         LOGGER.println(priority, TAG, msg)
     }
 
@@ -299,6 +300,7 @@ object AppLog {
         val trace = if (tr != null) Log.getStackTraceString(tr) else ""
         val full = if (trace.isEmpty()) message else "$message\n$trace"
         ringBuffer.record("E", TAG, full)
+        app.carhome.Diary.add(full.take(1500))
         LOGGER.println(Log.ERROR, TAG, full)
     }
 
