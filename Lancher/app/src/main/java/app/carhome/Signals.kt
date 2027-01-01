@@ -13,7 +13,9 @@ import android.content.IntentFilter
 import android.os.Build
 import android.telephony.TelephonyManager
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,6 +26,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -49,7 +55,7 @@ fun fromFive(level: Int, full: Int): Int? = level.takeIf { it in 0..5 }?.let { (
 @SuppressLint("MissingPermission") // without it everything here simply stays unknown
 object SignalWatch {
     val now = MutableStateFlow(Signals())
-    /** Told by Android Auto itself, more exact than the six steps of a hands-free link. */
+    /** Told by Android Auto itself, more exact than the six steps of a hands-free link. But version 18.3 tells only when the phone goes into or out of power saving, so it soon is old. */
     val autoBattery = MutableStateFlow<Int?>(null)
     private var started = false
 
@@ -115,7 +121,16 @@ object SignalWatch {
     }.getOrNull()
 }
 
-/** GPS, mobile network, the phone's battery and Bluetooth, in one line. A tap leads to the phone's connection. */
+/** The lamp of the OBD adapter: green with the car answering, yellow on the way there, red without the adapter; null, a grey one, with no adapter chosen or on invented figures. */
+fun obdLamp(chosen: Boolean, state: ObdState): Long? = when {
+    !chosen -> null
+    state == ObdState.LIVE -> 0xFF3CC46B
+    state == ObdState.NO_CAR || state == ObdState.CONNECTING -> 0xFFFFB020
+    state == ObdState.NO_ADAPTER -> 0xFFFF4A3D
+    else -> null
+}
+
+/** The weather, GPS, mobile network, the phone's battery, the OBD adapter and Bluetooth, in one line. A tap leads to the phone's connection. */
 @Composable
 fun StatusLine(modifier: Modifier, ink: Color = colors.ink, faint: Color = colors.sub) {
     val c = LocalContext.current
@@ -123,11 +138,24 @@ fun StatusLine(modifier: Modifier, ink: Color = colors.ink, faint: Color = color
     val drive by Car.drive.collectAsState()
     val s by SignalWatch.now.collectAsState()
     val auto by SignalWatch.autoBattery.collectAsState()
+    LaunchedEffect(auto) { if (auto != null) { delay(600_000); SignalWatch.autoBattery.value = null } }
     val box by produceState<Int?>(null) { while (true) { value = SignalWatch.boxBars(c); delay(10_000) } }
     val linked = Launch.receiver?.state?.collectAsState()?.value == LinkState.CONNECTED
     val bars = s.phoneBars ?: box
     val battery = auto?.takeIf { linked } ?: s.phoneBattery
-    Row(modifier.height(28.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+    val module by BlueModule.now.collectAsState()
+    val adapter = Car.config.collectAsState().value.obd
+    val obd by Obd.state.collectAsState()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(adapter, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            Obd.watch(c, adapter)
+            try { awaitCancellation() } finally { Obd.unwatch() }
+        }
+    }
+    val blue = if (module?.linked == true || linked) BlueState.CONNECTED else if (module != null) BlueState.ON else s.blue
+    Row(modifier.height(28.dp), Arrangement.spacedBy(13.dp), Alignment.CenterVertically) {
+        WeatherLine(ink)
         val gps = gpsBars(drive.gps, drive.accuracyM)
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             T("GPS", 16, color = if (gps == 0) faint else ink, weight = 600)
@@ -141,9 +169,14 @@ fun StatusLine(modifier: Modifier, ink: Color = colors.ink, faint: Color = color
             Battery(battery, ink, faint)
             T(battery?.let { "$it%" } ?: "–", 16, color = if (battery == null) faint else ink, weight = 600)
         }
+        val lamp = obdLamp(Obd.isAdapter(adapter), obd)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            T("OBD", 16, color = if (lamp == null) faint else ink, weight = 600)
+            Box(Modifier.size(9.dp).background(lamp?.let { Color(it) } ?: faint.copy(alpha = 0.5f), CircleShape))
+        }
         Icon(
-            R.drawable.ic_bluetooth, 22, when (s.blue) { BlueState.CONNECTED -> Color(0xFF3D8BFF); BlueState.ON -> ink; BlueState.OFF -> faint.copy(alpha = 0.5f) },
-            when (s.blue) { BlueState.CONNECTED -> "บลูทูธต่ออยู่"; BlueState.ON -> "บลูทูธเปิด"; BlueState.OFF -> "บลูทูธปิด" },
+            R.drawable.ic_bluetooth, 22, when (blue) { BlueState.CONNECTED -> Color(0xFF3D8BFF); BlueState.ON -> ink; BlueState.OFF -> faint.copy(alpha = 0.5f) },
+            when (blue) { BlueState.CONNECTED -> "บลูทูธต่ออยู่"; BlueState.ON -> "บลูทูธเปิด"; BlueState.OFF -> "บลูทูธปิด" },
         )
     }
 }

@@ -158,6 +158,13 @@ class TripTest {
         assertEquals(4, fromFive(5, 4))
     }
 
+    @Test fun `the obd lamp is lit only for a chosen adapter`() {
+        assertEquals(null, obdLamp(false, ObdState.LIVE))
+        assertEquals(null, obdLamp(true, ObdState.GUESS))
+        assertEquals(4, listOf(ObdState.LIVE, ObdState.NO_CAR, ObdState.NO_ADAPTER, ObdState.OFF).map { obdLamp(true, it) }.toSet().size)
+        assertEquals(listOf(false, false, false, true), listOf(null, Obd.DEMO, Obd.GUESS, Obd.WIFI).map { Obd.isAdapter(it) })
+    }
+
     @Test fun carTurnsWithTheRoad() {
         // The map decides in a wide curve, the car itself at a junction
         org.junit.Assert.assertEquals(0.002f, bendShown(0.002f, 0.004f), 0f)
@@ -179,5 +186,20 @@ class TripTest {
         assertEquals(-1f, accelShare(-2.0), 0.001f)
         assertEquals(1f, accelShare(4.0), 0.001f)
         assertEquals(0f, accelShare(0.0), 0.001f)
+    }
+
+    @Test fun `the map of the phone ends without a step above its icons`() {
+        for (right in 0..200 step 4) for (up in 12..300 step 4) assertTrue(kotlin.math.abs(phoneShows(right.toFloat(), up + 4f) - phoneShows(right.toFloat(), up.toFloat())) < 0.06f)
+        assertEquals(0f, phoneShows(0f, 50f), 0f)
+        assertTrue(phoneShows(46f, 46f) > 0.6f)
+    }
+
+    @Test fun `a swipe goes through the pages in their order and stops at both ends`() {
+        assertEquals(Tab.MAP, tabBeside(Tab.HOME, 1))
+        assertEquals(Tab.APPS, tabBeside(Tab.GAUGE, 1))
+        assertEquals(Tab.AUTO, tabBeside(Tab.APPS, 1))
+        assertNull(tabBeside(Tab.AUTO, 1))
+        assertNull(tabBeside(Tab.HOME, -1))
+        assertEquals(Tab.TRIP, tabBeside(null, 1))
     }
 }

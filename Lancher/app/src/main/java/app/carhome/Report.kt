@@ -139,6 +139,7 @@ private val Hidden = listOf(
     Regex("(?i)\\b(psk|passphrase|password|passwd|wpa|pin|token|key)(\\s*[=:]\\s*)('[^'\\n]*'|\"[^\"\\n]*\"|[^\\s,)]+)") to "$1$2-",
     // A name may hold spaces, so it goes on to the next field
     Regex("(?i)\\b(ssid)(\\s*[=:]\\s*)('[^'\\n]*'|\"[^\"\\n]*\"|[^,)\\n]*)") to "$1$2-",
+    Regex("(?i)\\b(passphrase for|the phone for|interface named)\\s+'[^'\\n]*'") to "$1 '-'",
     Regex("DIRECT-[^\\s,)'\"\\]]+") to "DIRECT-",
     Regex("(?i)\\b(?:[0-9a-fx*]{2}[:-]){5}[0-9a-f]{2}\\b") to "<mac>",
     // Local addresses of this kind are made from the address of the radio

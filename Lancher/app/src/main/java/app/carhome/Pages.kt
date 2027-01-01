@@ -45,6 +45,7 @@ fun TripPage() = Box(Modifier.fillMaxSize()) {
     var limitOpen by remember { mutableStateOf(false) }
     var fuelOpen by remember { mutableStateOf(false) }
     var resetOpen by remember { mutableStateOf(false) }
+    var pastOpen by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().padding(20.dp, 20.dp, 20.dp, 18.dp), Arrangement.spacedBy(18.dp)) {
         Row(Modifier.fillMaxWidth().height(68.dp), Arrangement.spacedBy(18.dp), Alignment.CenterVertically) {
@@ -97,13 +98,17 @@ fun TripPage() = Box(Modifier.fillMaxSize()) {
             }
         }
         Row(Modifier.fillMaxWidth().height(164.dp), Arrangement.spacedBy(18.dp)) {
-            Column(Modifier.width(522.dp), Arrangement.spacedBy(12.dp)) {
-                Row(
-                    Modifier.fillMaxWidth().weight(1f).tile(colors.card) { resetOpen = true },
-                    Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
-                ) {
-                    Icon(R.drawable.ic_flag, 28)
-                    T("เริ่มทริปใหม่", 20, weight = 500)
+            Column(Modifier.width(BAR_WIDE), Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth().weight(1f), Arrangement.spacedBy(12.dp)) {
+                    @Composable fun key(icon: Int, text: String, tap: () -> Unit) = Row(
+                        Modifier.weight(1f).fillMaxHeight().tile(colors.card, onClick = tap),
+                        Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
+                    ) {
+                        Icon(icon, 28)
+                        T(text, 20, weight = 500)
+                    }
+                    key(R.drawable.ic_route, "ทริปที่ผ่านมา") { pastOpen = true }
+                    key(R.drawable.ic_flag, "เริ่มทริปใหม่") { resetOpen = true }
                 }
                 // Room for the keys below
                 Spacer(Modifier.height(BAR_HIGH))
@@ -114,9 +119,10 @@ fun TripPage() = Box(Modifier.fillMaxSize()) {
     PageBar(Tab.TRIP, Modifier.align(Alignment.BottomStart).padding(start = BAR_AWAY, bottom = BAR_AWAY)) { menuOpen = true }
     if (menuOpen) MainMenu(4) { menuOpen = false }
     if (limitOpen) LimitSheet(4) { limitOpen = false }
+    if (pastOpen) PastTripsPage { pastOpen = false }
     if (fuelOpen) FuelSheet { fuelOpen = false }
     if (resetOpen) Sheet(
-        "ล้างค่าทริปนี้แล้วเริ่มใหม่?",
+        "จบทริปนี้แล้วเริ่มใหม่? (ดูย้อนหลังได้)",
         listOf(
             Choice("เริ่มทริปใหม่", R.drawable.ic_flag, false) { DriveService.newTrip() },
             Choice("ไม่เปลี่ยน", R.drawable.ic_arrow_left, false) {},

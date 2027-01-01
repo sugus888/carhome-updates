@@ -131,8 +131,8 @@ enum class ObdState(val text: String) {
 }
 
 /**
- * The car's own figures from an adapter in its diagnosis socket. Runs only while a page needs it: the adapter speaks to one
- * listener at a time and the car's computer has better things to do than to answer for nobody.
+ * The car's own figures from an adapter in its diagnosis socket. They are read only while a page needs them, as the car's computer
+ * has better things to do than to answer for nobody. For the status line the link stays up with a question now and then; see [watch].
  */
 object Obd {
     const val DEMO = "demo"
@@ -141,6 +141,9 @@ object Obd {
     const val WIFI = "tcp:192.168.0.10:35000"
     private val Serial = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private const val STAY_MS = 15_000L
+    /** Between two questions, and between two looks for a missing adapter, while only the status line wants to know. Looking over Bluetooth disturbs Wi-Fi. */
+    private const val CALM_ASK_MS = 5_000L
+    private const val CALM_LOOK_MS = 60_000L
 
     val state = MutableStateFlow(ObdState.OFF)
     val values = MutableStateFlow(emptyMap<Reading, Float>())
@@ -153,12 +156,19 @@ object Obd {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
     private var ending: Job? = null
+    /** Status lines on screen, and the adapter they ask about. */
+    private var watchers = 0
+    private var watched: String? = null
+    private var paged = false
+    @Volatile private var calm = false
     private var link: String? = null
     @Volatile private var line: Closeable? = null
 
     /** Called from the main thread with what is on screen; [to] is null without an adapter. */
     fun need(c: Context, to: String?, readings: List<Reading>) {
         ending?.cancel()
+        paged = true
+        calm = false
         wanted = readings.flatMap { it.pids }.distinct()
         if (to == link && job?.isActive == true) return
         stop()
@@ -170,8 +180,48 @@ object Obd {
 
     /** The page is gone, though perhaps only for a moment. */
     fun leave() {
+        paged = false
+        rest()
+    }
+
+    private fun rest() {
         ending?.cancel()
-        ending = scope.launch(Dispatchers.Main) { delay(STAY_MS); stop() }
+        ending = scope.launch(Dispatchers.Main) {
+            delay(STAY_MS)
+            if (watchers > 0 && isAdapter(watched) && watched == link) ease() else stop()
+        }
+    }
+
+    private fun ease() {
+        wanted = listOf(Reading.RPM)
+        calm = true
+    }
+
+    fun isAdapter(to: String?) = to != null && to != DEMO && to != GUESS
+
+    /** From the main thread, for a status line that comes on screen: keeps the link to the adapter [to] up, and says little over it. */
+    fun watch(c: Context, to: String?) {
+        watchers++
+        watched = to
+        if (paged) return
+        ending?.cancel()
+        if (!isAdapter(to)) return stop()
+        ease()
+        if (to == link && job?.isActive == true) return
+        stop()
+        link = to
+        job = scope.launch { keep(c.applicationContext, to!!) }
+    }
+
+    fun unwatch() {
+        watchers--
+        if (watchers == 0 && !paged) rest()
+    }
+
+    /** Waits up to [ms], but no longer than until a page wants the figures. */
+    private suspend fun calmDelay(ms: Long) {
+        var left = ms
+        while (calm && left > 0) { delay(200); left -= 200 }
     }
 
     private fun stop() {
@@ -206,6 +256,7 @@ object Obd {
                 if (tries++ % 20 == 0) Diary.add("obd: no adapter, ${opened.exceptionOrNull()}")
                 if (isActive) clear(ObdState.NO_ADAPTER)
                 delay(4000)
+                calmDelay(CALM_LOOK_MS)
                 null
             } ?: continue
             tries = 0
@@ -258,6 +309,7 @@ object Obd {
                     if (r == Reading.MAP) put(Reading.BOOST, (v - baro) / 100)
                 }
                 missed = if (any || round.none { it.pid in some }) 0 else missed + 1
+                calmDelay(CALM_ASK_MS)
             }
         }
     }

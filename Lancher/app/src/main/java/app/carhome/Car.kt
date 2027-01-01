@@ -36,8 +36,11 @@ enum class Backdrop(val label: String, val day: Int, val night: Int) {
 /** What is shown beside the panel. */
 enum class Side { MAP, VIDEO, TRAFFIC, NAV }
 
-/** What stands beside the strip on the map page: the phone's Android Auto, or a web map without a phone; or an app of this box. */
-enum class RightSide { MAP, APP }
+/**
+ * What stands beside the strip on the map page. With [MAP] the phone's Android Auto, and while there is no phone the map app of
+ * this box; with [WEB] a web map instead of that; with [APP] always the app.
+ */
+enum class RightSide { MAP, APP, WEB }
 
 enum class Slot(val title: String) { MAP("เลือกแอปนำทาง"), PHONE_LINK("เลือกแอป Android Auto / CarPlay"), FAVOURITE("เลือกแอปโปรด"), NAV("เลือกแอปที่เปิดคู่แถบซ้าย"),
     KEY1("เลือกแอปสำหรับปุ่มที่ 1"), KEY2("เลือกแอปสำหรับปุ่มที่ 2"), KEY3("เลือกแอปสำหรับปุ่มที่ 3"), KEY4("เลือกแอปสำหรับปุ่มที่ 4");
@@ -65,6 +68,8 @@ data class Config(
     val cameraSound: Boolean = true,
     val theme: ThemeMode = ThemeMode.AUTO,
     val openMapAtStart: Boolean = false,
+    /** Android Auto in the place of the map on the first page; otherwise only beside the strip. */
+    val phoneOnHome: Boolean = true,
     val mapWhenMoving: Boolean = true,
     val accent: Paint = Paint.BLUE,
     /** The light under the car. */
@@ -88,7 +93,7 @@ data class Config(
     /** Where the car's own figures come from: "bt:" with an address, "tcp:" with host and port, [Obd.GUESS] or [Obd.DEMO]. */
     val obd: String? = null,
     val gauges: List<List<GaugeSpec>> = listOf(FirstGauges),
-    val gaugeFace: GaugeFace = GaugeFace.WHITE,
+    val gaugeFace: GaugeFace = GaugeFace.NIGHT_WHITE,
     /** Sends the diary by itself; see [Report]. Off until switched on, because anybody can install this app. */
     val report: Boolean = false,
     val pet: Pet = Pet(),
@@ -116,6 +121,8 @@ data class Drive(
     val lon: Double? = null,
     val stillMs: Long = 0,
     val trip: Trip = Trip(),
+    /** The highest speed since the car or the app was started; the trip's own one goes on over every stop for fuel. */
+    val topKmh: Double = 0.0,
     val roadLimit: Limit? = null,
     /** What the map says, also where the user knows better. */
     val mapLimit: Int? = null,
@@ -152,7 +159,10 @@ object Car {
     fun init(context: Context) {
         prefs = context.getSharedPreferences("car", Context.MODE_PRIVATE)
         Sound.init(context)
+        MusicReserve.init(context)
         Diary.init(context)
+        Ways.init(context)
+        Guide.init(context)
         config.value = readConfig()
         totals.value = readTotals()
         ProvinceArt.init(context)
@@ -171,15 +181,15 @@ object Car {
             .putString("map", c.mapPkg).putString("link", c.linkPkg)
             .putInt("limit", c.limitKmh ?: 0).putInt("tank", c.tankLitres).putBoolean("camSound", c.cameraSound)
             .putString("theme", c.theme.name)
-            .putBoolean("mapFirst", c.openMapAtStart).putBoolean("mapMoving", c.mapWhenMoving)
+            .putBoolean("mapFirst", c.openMapAtStart).putBoolean("phoneOnHome", c.phoneOnHome).putBoolean("mapMoving", c.mapWhenMoving)
             .putString("accent", c.accent.name).putString("glow", c.glow.name).putString("backdrop", c.backdrop.name).putString("sky", c.sky.name)
             .putBoolean("traffic", c.traffic).putString("right", c.right.name)
             .putString("plate", c.plate.number).putString("province", c.plate.province)
             .putString("favourites", c.favourites.joinToString(",")).putString("keys", c.keys.joinToString(",")).putBoolean("keysLink", true)
             .putBoolean("speedVoice", c.speedSound).putInt("phoneSize", c.phoneSize).putString("nav", c.navPkg)
-            .putString("obd", c.obd).putString("gauges", gaugesText(c.gauges)).putString("gaugeFace", c.gaugeFace.name)
+            .putString("obd", c.obd).putString("gauges", gaugesText(c.gauges)).putString("dialFace", c.gaugeFace.name)
             .putBoolean("report", c.report)
-            .putString("petName", c.pet.name).putString("petKind", c.pet.kind.name).putInt("petAir", c.pet.airC).putBoolean("petTold", c.pet.told)
+            .putString("petName", c.pet.name).putString("petKind", c.pet.kind.name).putInt("petAir", c.pet.airC).putBoolean("petTold", c.pet.told).putInt("petAfter", c.pet.afterMin)
             .apply()
     }
 
@@ -256,7 +266,10 @@ object Car {
     private fun saveMine() =
         prefs.edit().putStringSet("camsMine", cameras.value.filter { it.mine }.map { it.toCsv() }.toSet()).apply()
 
-    fun save(trip: Trip) {
+    /** When the trip that [loadTrip] gives began and was last seen. */
+    fun loadEnds() = TripEnds(prefs.getLong("tripStart", 0), prefs.getLong("tripEnd", 0), prefs.getInt("tripFrom", 0).takeIf { it > 0 }, prefs.getInt("tripTo", 0).takeIf { it > 0 })
+
+    fun save(trip: Trip, ends: TripEnds = loadEnds()) {
         val segments = JSONArray()
         trip.segments.forEach { segments.put(if (it.stopped) -it.ms else it.ms) }
         val json = JSONObject()
@@ -265,17 +278,18 @@ object Car {
             .put("accels", trip.hardAccels).put("brakes", trip.hardBrakes).put("segments", segments)
         val t = totals.value
         prefs.edit()
-            .putString("trip", json.toString()).putLong("tripAt", System.currentTimeMillis())
+            .putString("trip", json.toString())
+            .putLong("tripStart", ends.start).putLong("tripEnd", ends.end).putInt("tripFrom", ends.from ?: 0).putInt("tripTo", ends.to ?: 0)
             .putString("month", t.month)
             .putString("monthKm", t.monthKm.toString()).putString("odoKm", t.odoKm.toString())
             .putString("fillOdoKm", t.fillOdoKm?.toString()).putString("kmPerLitre", t.kmPerLitre?.toString())
             .apply()
     }
 
-    /** The saved trip, unless the car has been parked long enough to call it a new one. */
+    /** The saved trip. Whether it goes on is for [isNewTrip] to say, once the satellites have told the time. */
     fun loadTrip(): Trip {
-        val age = System.currentTimeMillis() - prefs.getLong("tripAt", 0)
-        if (age > NEW_TRIP_AFTER_MS) return Trip()
+        // Written before the trip's own times were kept: told apart by the box's clock, as it was done then
+        if (!prefs.contains("tripStart") && System.currentTimeMillis() - prefs.getLong("tripAt", 0) > NEW_TRIP_AFTER_MS) return Trip()
         return runCatching {
             val j = JSONObject(prefs.getString("trip", null)!!)
             val s = j.getJSONArray("segments")
@@ -293,7 +307,7 @@ object Car {
             prefs.getString("map", d.mapPkg)!!, prefs.getString("link", null),
             prefs.getInt("limit", 0).takeIf { it > 0 }, prefs.getInt("tank", d.tankLitres), prefs.getBoolean("camSound", d.cameraSound),
             ThemeMode.entries.find { it.name == prefs.getString("theme", "") } ?: d.theme,
-            prefs.getBoolean("mapFirst", d.openMapAtStart), prefs.getBoolean("mapMoving", d.mapWhenMoving),
+            prefs.getBoolean("mapFirst", d.openMapAtStart), prefs.getBoolean("phoneOnHome", d.phoneOnHome), prefs.getBoolean("mapMoving", d.mapWhenMoving),
             Paint.entries.find { it.name == prefs.getString("accent", "") } ?: d.accent,
             Paint.entries.find { it.name == prefs.getString("glow", "") } ?: d.glow,
             Backdrop.entries.find { it.name == prefs.getString("backdrop", "") } ?: d.backdrop,
@@ -307,8 +321,8 @@ object Car {
             }.takeIf { it.size == d.keys.size } ?: d.keys,
             prefs.getBoolean("speedVoice", d.speedSound), prefs.getInt("phoneSize", d.phoneSize), prefs.getString("nav", null),
             prefs.getString("obd", null), readGauges(prefs.getString("gauges", "")!!),
-            GaugeFace.entries.find { it.name == prefs.getString("gaugeFace", "") } ?: d.gaugeFace, prefs.getBoolean("report", d.report),
-            Pet(prefs.getString("petName", d.pet.name)!!, PetKind.entries.find { it.name == prefs.getString("petKind", "") } ?: d.pet.kind, prefs.getInt("petAir", d.pet.airC), prefs.getBoolean("petTold", false)),
+            GaugeFace.entries.find { it.name == prefs.getString("dialFace", "") } ?: d.gaugeFace, prefs.getBoolean("report", d.report),
+            Pet(prefs.getString("petName", d.pet.name)!!, PetKind.entries.find { it.name == prefs.getString("petKind", "") } ?: d.pet.kind, prefs.getInt("petAir", d.pet.airC), prefs.getBoolean("petTold", false), prefs.getInt("petAfter", d.pet.afterMin)),
         )
     }
 
@@ -316,6 +330,4 @@ object Car {
         fun num(key: String) = prefs.getString(key, null)?.toDoubleOrNull()
         return Totals(prefs.getString("month", "")!!, num("monthKm") ?: 0.0, num("odoKm") ?: 0.0, num("fillOdoKm"), num("kmPerLitre"))
     }
-
-    private const val NEW_TRIP_AFTER_MS = 5 * 3_600_000L
 }

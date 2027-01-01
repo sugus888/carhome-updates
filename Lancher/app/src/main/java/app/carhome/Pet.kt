@@ -7,6 +7,8 @@ import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -25,7 +27,17 @@ enum class PetKind(val label: String, @DrawableRes val picture: Int) { CAT("แ�
  * Who waits in the car, and what the user says the air conditioning is set to: this app can neither read nor set it.
  * [told] once the user has been through [PetSetup], which says so.
  */
-data class Pet(val name: String = "จ้าวแต้ว", val kind: PetKind = PetKind.CAT, val airC: Int = 25, val told: Boolean = false)
+data class Pet(val name: String = "จ้าวแต้ว", val kind: PetKind = PetKind.CAT, val airC: Int = 25, val told: Boolean = false,
+    /** Minutes to stand still until the sign comes up by itself; 0 for never. */
+    val afterMin: Int = 2,
+)
+
+val PetAfter = listOf(0, 1, 2, 3, 5, 10, 15)
+
+fun petAfterText(minutes: Int) = if (minutes == 0) "ไม่ขึ้นเอง" else "จอดเกิน $minutes นาที"
+
+/** Only for who has set the sign up once: to everybody else it would say that there is a pet where there is none. */
+fun petSignDue(pet: Pet, stillMs: Long, untouchedMs: Long) = pet.told && pet.afterMin > 0 && minOf(stillMs, untouchedMs) >= pet.afterMin * 60_000L
 
 val AirRange = 18..30
 
@@ -70,7 +82,8 @@ fun PetPage(close: () -> Unit) {
     }
     if (setup) return PetSetup(pet) { if (!Car.config.value.pet.told) close() else setup = false }
 
-    val since = remember { SystemClock.elapsedRealtime() }
+    val opened = remember { SystemClock.elapsedRealtime() }
+    val since = remember { Launch.petSince.also { Launch.petSince = null } ?: opened }
     var minutes by remember { mutableLongStateOf(0L) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -79,7 +92,12 @@ fun PetPage(close: () -> Unit) {
         }
     }
     CompositionLocalProvider(LocalPalette provides colors.copy(ink = PaperInk, sub = PaperSub, card = Color(0xFFDFE0E2))) {
-        Box(Modifier.fillMaxSize().background(Paper)) {
+        Box(
+            Modifier.fillMaxSize().background(Paper).clickable(remember { MutableInteractionSource() }, null) {
+                // The finger that called the sign may still be on its way
+                if (SystemClock.elapsedRealtime() - opened > 800) close()
+            },
+        ) {
             Row(Modifier.fillMaxSize().padding(start = 40.dp, end = 40.dp, bottom = 70.dp), Arrangement.spacedBy(30.dp), Alignment.CenterVertically) {
                 Image(painterResource(pet.kind.picture), pet.kind.label, Modifier.weight(1f).fillMaxHeight())
                 Column(Modifier.weight(1.1f)) {
@@ -92,8 +110,8 @@ fun PetPage(close: () -> Unit) {
             }
             Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(24.dp, 18.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 T(awayText(minutes), 36, Modifier.weight(1f).padding(start = 16.dp), weight = 600)
+                T("แตะจอเมื่อกลับมา", 22, Modifier.padding(end = 8.dp), colors.sub, 500)
                 Box(Modifier.size(68.dp).tile(colors.card) { setup = true }, Alignment.Center) { Icon(R.drawable.ic_settings, 32, colors.ink, "ตั้งค่า") }
-                Box(Modifier.size(210.dp, 68.dp).tile(PaperInk, onClick = close), Alignment.Center) { T("กลับมาแล้ว", 26, color = Color.White, weight = 600) }
             }
         }
     }
@@ -104,6 +122,7 @@ private fun PetSetup(old: Pet, done: () -> Unit) {
     var name by remember { mutableStateOf(old.name) }
     var kind by remember { mutableStateOf(old.kind) }
     var air by remember { mutableIntStateOf(old.airC) }
+    var after by remember { mutableIntStateOf(old.afterMin) }
     BackHandler(onBack = done)
     Column(
         Modifier.fillMaxSize().background(colors.bg).imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
@@ -122,6 +141,10 @@ private fun PetSetup(old: Pet, done: () -> Unit) {
             Box(Modifier.width(130.dp), Alignment.Center) { T("$air°C", 40, weight = 600) }
             Box(Modifier.size(90.dp, 76.dp).tile(colors.card) { air = (air + 1).coerceIn(AirRange) }, Alignment.Center) { Icon(R.drawable.ic_plus, 34, colors.ink, "เพิ่ม") }
         }
+        Row(Modifier.fillMaxWidth().height(76.dp).tile(colors.card) { after = PetAfter[(PetAfter.indexOf(after) + 1) % PetAfter.size] }.padding(horizontal = 24.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            T("ขึ้นจอเองเมื่อไม่มีใครแตะจอ", 26, weight = 500)
+            T(petAfterText(after), 26, color = colors.accent, weight = 600)
+        }
         T(
             "ต้องติดเครื่องและเปิดแอร์ไว้เองก่อนลงจากรถ แอปนี้สั่งแอร์ไม่ได้ วัดอุณหภูมิในรถไม่ได้ และเตือนไม่ได้ถ้าเครื่องหรือแอร์ดับ ตัวเลขที่ขึ้นคือค่าที่ใส่ไว้ตรงนี้ อย่าฝากนาน",
             22, color = colors.near, weight = 500, maxLines = 4,
@@ -129,7 +152,7 @@ private fun PetSetup(old: Pet, done: () -> Unit) {
         val ready = name.isNotBlank()
         Box(Modifier.fillMaxWidth().height(84.dp).tile(if (ready) colors.accent else colors.card) {
             if (ready) {
-                Car.edit { it.copy(pet = Pet(name.trim(), kind, air, told = true)) }
+                Car.edit { it.copy(pet = Pet(name.trim(), kind, air, told = true, afterMin = after)) }
                 done()
             }
         }, Alignment.Center) { T(if (ready) "ขึ้นจอเลย" else "ใส่ชื่อน้องก่อน", 28, color = if (ready) colors.onAccent else colors.sub, weight = 600) }

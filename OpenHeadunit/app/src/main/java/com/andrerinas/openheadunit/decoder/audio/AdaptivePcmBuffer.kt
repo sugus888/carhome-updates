@@ -7,15 +7,17 @@ internal class AdaptivePcmBuffer(
     private val channels: Int = 2,
     latencyMultiplier: Int = AudioJitterBufferPolicy.DEFAULT_MULTIPLIER,
     private val isMediaSink: Boolean = false,
-    private val nativeTimeCorrection: Boolean = false
-) {
+    private val nativeTimeCorrection: Boolean = false,
+    /** CarHome: a reserve of seconds for music, or null for the plain bank. */
+    private val deep: app.carhome.ReserveLearner? = null
+) : app.carhome.MusicBank {
     private val mediaPrerollDeadlineMs = 1500L
     private val cycleFrames = sampleRate / 100
     private val cycleSamples = cycleFrames * channels
     // Guidance can receive catch-up bursts too, even while its consumer is running.
     // Every sink needs room for a 1s burst plus its <=400ms reserve. Capacity is not
     // preroll: the playback target/deadline stay independent of this storage bound.
-    private val capacityFrames = sampleRate * 3 / 2
+    private val capacityFrames = if (deep != null) sampleRate * 8 else sampleRate * 3 / 2
     private val ring = ShortArray(capacityFrames * channels)
     private val lastGood = ShortArray(cycleSamples)
     private val previousOutput = ShortArray(cycleSamples)
@@ -41,6 +43,13 @@ internal class AdaptivePcmBuffer(
     private var sinceStretch = 0
     @Volatile var stretchedFrames = 0L
         private set
+    private enum class Hold { NO, FADING, HELD }
+    private var hold = Hold.NO
+    private var heldAt = 0L
+    // After a Stop any new data is the next start. After a mere word from the phone its last packets still come in
+    private var holdUntilData = false
+    private var holdDropped = false
+    private var holdGain = 1f
     private var overflowEvents = 0L
     private var inputFrames = 0L
     private var offeredFrames = 0L
@@ -162,7 +171,65 @@ internal class AdaptivePcmBuffer(
     @Volatile var compressedFrames = 0L
         private set
 
+    @Synchronized override fun hold(nowMs: Long) = holdNow(nowMs, untilData = false)
+
+    private fun holdNow(nowMs: Long, untilData: Boolean) {
+        if (deep == null) return
+        deep.stopped()
+        if (hold != Hold.NO) { holdUntilData = holdUntilData || untilData; return }
+        hold = if (started) Hold.FADING else Hold.HELD
+        heldAt = nowMs
+        holdUntilData = untilData
+        holdDropped = false
+    }
+
+    @Synchronized override fun release(nowMs: Long) {
+        if (hold == Hold.NO) return
+        // Another song since, or a break so long that nobody remembers where it was
+        val old = holdDropped || nowMs - heldAt > 20 * 60_000 || app.carhome.MusicReserve.changedAt > heldAt - 3000
+        if (hold == Hold.HELD) {
+            if (old) { resetDiscardedFrames += count / channels; head = 0; count = 0 }
+            started = count / channels >= sampleRate * 6 / 10
+            rebanking = false
+            firstDataMs = if (count > 0) nowMs else -1L
+            policy.resetArrival()
+        } else if (old) discard(count)
+        hold = Hold.NO
+        ended = false
+        lastPcmMs = -1L
+        needsFade = true
+    }
+
+    @Synchronized override fun skip(nowMs: Long) {
+        if (deep == null) return
+        if (hold != Hold.NO) holdDropped = true
+        else discard((count - sampleRate * 3 / 10 * channels).coerceAtLeast(0))
+    }
+
+    /** Glides to silence before a hold and back after it. */
+    private fun holdFade(out: ShortArray) {
+        if (hold == Hold.NO && holdGain >= 1f) return
+        val step = if (hold == Hold.NO) 5f / sampleRate else -7f / sampleRate
+        for (frame in 0 until cycleFrames) {
+            holdGain = (holdGain + step).coerceIn(0f, 1f)
+            for (ch in 0 until channels) out[frame * channels + ch] = (out[frame * channels + ch] * holdGain).toInt().toShort()
+        }
+        if (hold != Hold.FADING || holdGain > 0f) return
+        hold = Hold.HELD
+        started = false
+        gapFrames = 0
+        endingFrames = 0
+        lastGood.fill(0)
+        recovery.reset()
+        clearReserveWindow()
+    }
+
     @Synchronized fun noteArrival(nowMs: Long, frames: Int) {
+        if (hold != Hold.NO && (holdUntilData || nowMs - heldAt > 1500)) release(nowMs)
+        if (hold == Hold.NO) {
+            if (ended) deep?.stopped()
+            deep?.onArrival(nowMs, frames)
+        }
         if (ended) {
             policy.resetArrival()
             lastPcmMs = -1L
@@ -176,6 +243,11 @@ internal class AdaptivePcmBuffer(
         policy.onArrival(nowMs, frames)
     }
     @Synchronized fun finish() {
+        // Seconds of music after the phone's own stop would be wrong; they are kept for its return
+        if (deep != null && (hold != Hold.NO || started && count / channels > sampleRate * 6 / 10)) {
+            holdNow(maxOf(lastReadMs, lastArrivalMs), untilData = true)
+            return
+        }
         ended = true
         // All queued segments are now complete and may drain together, even below target.
         closedPrefixSamples = -1
@@ -193,7 +265,7 @@ internal class AdaptivePcmBuffer(
     @Synchronized fun targetFrames(): Int = playbackTargetFrames()
     @Synchronized fun maxArrivalGapMs(): Long = policy.largestArrivalGapMs
     @Synchronized fun maxPcmGapMs(): Long = policy.largestPcmGapMs
-    @Synchronized fun depthFrames(): Int = count / channels
+    @Synchronized fun depthFrames(): Int = if (hold == Hold.HELD) 0 else count / channels
     @Synchronized fun takeOverflow(): Overflow? = pendingOverflow.also { pendingOverflow = null }
     @Synchronized fun takeStarvation(): Starvation? = pendingStarvation.also { pendingStarvation = null }
 
@@ -207,7 +279,7 @@ internal class AdaptivePcmBuffer(
     }
     // An empty network rebank is still a live stream. Parking the device here adds a
     // pause/flush/play cycle to every late packet burst.
-    @Synchronized fun isIdle(): Boolean =
+    @Synchronized fun isIdle(): Boolean = hold == Hold.HELD ||
         count == 0 && endingFrames == 0 && (ended || (firstDataMs < 0 && !rebanking)) && !started
 
     /** Native output has already spent CPU and can contain a final prompt tail. Apply
@@ -295,10 +367,19 @@ internal class AdaptivePcmBuffer(
         lastRenderSourceUs = Long.MIN_VALUE
         lastRenderGeneration = Long.MIN_VALUE
         require(out.size >= cycleSamples)
+        if (hold == Hold.NO && deep != null && started && lastPcmMs >= 0 && nowMs - lastPcmMs > 400 &&
+            app.carhome.Speech.assistant(nowMs)) holdNow(nowMs, untilData = true)
+        if (hold == Hold.FADING && !started) { hold = Hold.HELD; holdGain = 0f }
+        if (hold == Hold.HELD) {
+            java.util.Arrays.fill(out, 0, cycleSamples, 0.toShort())
+            previousOutput.fill(0)
+            return false
+        }
         val target = playbackTargetFrames()
-        val waitMs = prerollWaitMs(target)
+        val startTarget = if (deep == null) target else minOf(target, maxOf(ownTargetFrames(), sampleRate * 12 / 10))
+        val waitMs = prerollWaitMs(startTarget)
         if (closedPrefixSamples >= 0 &&
-            ((count - closedPrefixSamples) / channels >= target ||
+            ((count - closedPrefixSamples) / channels >= startTarget ||
                 (nextSegmentFirstDataMs >= 0 && nowMs - nextSegmentFirstDataMs >= waitMs))) {
             // Ready input can follow the closed tail seamlessly, in original sample order.
             closedPrefixSamples = -1
@@ -312,7 +393,7 @@ internal class AdaptivePcmBuffer(
             // escape can otherwise start a sparse first batch and immediately starve again.
             // The same rule applies after starvation, while an explicit end drains below it.
             if (!drainingPrefix && (count == 0 ||
-                    (!ended && count / channels < target && nowMs - firstDataMs < waitMs))) {
+                    (!ended && count / channels < startTarget && nowMs - firstDataMs < waitMs))) {
                 java.util.Arrays.fill(out, 0, cycleSamples, 0.toShort())
                 if (endingFrames == 0) return false
                 renderEnding(out, 0)
@@ -331,7 +412,8 @@ internal class AdaptivePcmBuffer(
         // Both create normal depth peaks; allow for them before repaying sustained backlog.
         val outputSlack = (outputBurstFrames - cycleFrames).coerceAtLeast(0)
         val slack = maxOf(sampleRate * 30 / 1000, policy.largestChunkFrames - cycleFrames + outputSlack)
-        val canRecover = !nativeTimeCorrection && !ended && !drainingPrefix && gapFrames == 0 && !needsFade
+        val canRecover = !nativeTimeCorrection && !ended && !drainingPrefix && gapFrames == 0 && !needsFade &&
+            (deep == null || deep.targetMs == 0 || count / channels > target + sampleRate / 2)
         recovery.observe(nowMs, target, policy.largestChunkFrames, slack, count / channels,
             inputFrames, canRecover)
         // A late decoder batch is still playable PCM, even at a fixed latency setting.
@@ -377,10 +459,11 @@ internal class AdaptivePcmBuffer(
             }
             compressedFrames += catchUp
         }
-        val stretch = refillDue(nowMs, target) && real == cycleSamples && skipped == 0 && !drainingPrefix && !needsFade && gapFrames == 0
-        if (stretch) stretchByOneFrame(out)
-        // The last frame heard is the last one but one of the source; the skipped one comes first in the next block
-        val used = if (stretch) real - channels else real
+        val stretchBy = refillDue(nowMs, target)
+        val stretch = stretchBy > 0 && real == cycleSamples && skipped == 0 && !drainingPrefix && !needsFade && gapFrames == 0
+        if (stretch) stretch(out, stretchBy)
+        // The frames left out at the end come first in the next block
+        val used = if (stretch) real - stretchBy * channels else real
         head = (head + used + skipped) % ring.size
         count -= used + skipped
         if (drainingPrefix) closedPrefixSamples -= real
@@ -479,6 +562,7 @@ internal class AdaptivePcmBuffer(
             reserveMinimumFrames = minOf(reserveMinimumFrames, count / channels)
             reserveMaximumFrames = maxOf(reserveMaximumFrames, count / channels)
         }
+        holdFade(out)
         System.arraycopy(out, 0, previousOutput, 0, cycleSamples)
         return real > 0 || endingRendered || (!ended && !closesPrefix && real < cycleSamples)
     }
@@ -502,12 +586,12 @@ internal class AdaptivePcmBuffer(
         return frames
     }
 
-    /** Whether this block should give back one frame: the mean reserve of ten seconds is far below its target. */
-    private fun refillDue(nowMs: Long, target: Int): Boolean {
+    /** How many frames this block should give back: the mean reserve of ten seconds is far below its target. */
+    private fun refillDue(nowMs: Long, target: Int): Int {
         if (!isMediaSink || nativeTimeCorrection || ended || !started) {
             refillStartMs = -1
             refilling = false
-            return false
+            return 0
         }
         if (refillStartMs < 0 || nowMs - refillStartMs > 60_000) {
             refillStartMs = nowMs
@@ -518,21 +602,25 @@ internal class AdaptivePcmBuffer(
         refillCycles++
         if (nowMs - refillStartMs >= 10_000) {
             val mean = refillSum / refillCycles
-            refilling = mean < target * (if (refilling) 9L else 6L) / 10
+            val (until, below) = if (deep == null) 9L to 6L else 10L to 9L
+            refilling = mean < target * (if (refilling) until else below) / 10
             refillStartMs = -1
         }
+        if (!refilling) return 0
+        // A reserve of seconds fills by a fourteenth of a semitone, steadily: too little to be heard, and full within minutes
+        if (deep != null) return 2
         // One frame in two thousand: far too little to be heard as a change of pitch
-        if (!refilling || ++sinceStretch < 4) return false
+        if (++sinceStretch < 4) return 0
         sinceStretch = 0
-        return true
+        return 1
     }
 
-    /** Spreads all but the last frame of a full block over the whole block. */
-    private fun stretchByOneFrame(out: ShortArray) {
+    /** Spreads all but the last [by] frames of a full block over the whole block. */
+    private fun stretch(out: ShortArray, by: Int) {
         val last = cycleFrames - 1
         // From the end, because every frame is made of earlier ones
         for (i in last downTo 1) {
-            val scaled = i.toLong() * (last - 1)
+            val scaled = i.toLong() * (last - by)
             val from = (scaled / last).toInt()
             val part = (scaled % last).toInt()
             for (ch in 0 until channels) {
@@ -541,10 +629,12 @@ internal class AdaptivePcmBuffer(
                 out[i * channels + ch] = (a + (b - a) * part / last).toShort()
             }
         }
-        stretchedFrames++
+        stretchedFrames += by
     }
 
-    private fun playbackTargetFrames(): Int {
+    private fun playbackTargetFrames(): Int = maxOf(ownTargetFrames(), (deep?.targetMs ?: 0) * (sampleRate / 1000))
+
+    private fun ownTargetFrames(): Int {
         // Hold 120ms for the first ten seconds of music, then release 5ms per played second.
         // LatencyRecoveryPolicy repays each small reduction with its existing 1ms overlaps;
         // removing the whole reserve at once would trigger a stale-PCM trim and an audible skip.
@@ -581,6 +671,7 @@ internal class AdaptivePcmBuffer(
         resetDiscardedFrames += count / channels
         head = 0; count = 0; started = false; firstDataMs = -1L; gapFrames = 0
         rebanking = false
+        hold = Hold.NO; holdGain = 1f; deep?.stopped()
         lastReadMs = -1L
         needsFade = true; ended = false
         closedPrefixSamples = -1; nextSegmentFirstDataMs = -1L

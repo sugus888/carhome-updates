@@ -43,6 +43,12 @@ class DriveService : Service(), LocationListener {
     private var lastHeading: Pair<Long, Float>? = null
     private var wasNear = false
     private var demoUntil = 0L
+    private var ends = TripEnds()
+    private var placedAt = 0L
+    private var top = 0.0
+    private var tickAt = SystemClock.elapsedRealtime()
+    private var signShown = false
+    private var wifiTold = false
 
     private val tick = object : Runnable {
         override fun run() {
@@ -51,11 +57,25 @@ class DriveService : Service(), LocationListener {
                 demoUntil = 0
                 Car.drive.update { it.copy(camera = null) }
             }
-            if (++ticks % 15 == 0) Car.save(tracker.trip)
+            // The box only slept while the car was off: a new start all the same
+            val now = SystemClock.elapsedRealtime()
+            if (now - tickAt > SLEPT_MS) newTop()
+            tickAt = now
+            if (++ticks % 15 == 0) Car.save(tracker.trip, ends)
+            petSign(now)
             val link = Launch.receiver?.state?.value
             if (link != lastLink) Diary.add("link $lastLink -> $link")
             lastLink = link
-            if (ticks % 60 == 1) Diary.health(this@DriveService, link)
+            if (link != LinkState.CONNECTED) wifiTold = false
+            else if (!wifiTold && ticks % 10 == 0) rivalWifi(this@DriveService)?.let {
+                wifiTold = true
+                Diary.add("the box is on another wifi during the session")
+                android.widget.Toast.makeText(this@DriveService, "กล่องต่อ Wi-Fi $it อยู่ด้วย เพลงอาจกระตุก ตัดได้ที่หน้าเชื่อมต่อมือถือ", android.widget.Toast.LENGTH_LONG).show()
+            }
+            if (ticks % 60 == 1) {
+                Diary.health(this@DriveService, link)
+                Ways.note()
+            }
             // The first time soon after the start, before the phone's map comes up
             if (ticks % 5 == 2) Report.send(this@DriveService, link)
             handler.postDelayed(this, 1000)
@@ -67,6 +87,7 @@ class DriveService : Service(), LocationListener {
         super.onCreate()
         running = this
         tracker = TripTracker(Car.loadTrip())
+        ends = Car.loadEnds()
         Car.drive.update { it.copy(trip = tracker.trip) }
         startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
         val manager = getSystemService(LocationManager::class.java)
@@ -140,6 +161,9 @@ class DriveService : Service(), LocationListener {
     override fun onLocationChanged(l: Location) {
         val now = l.elapsedRealtimeNanos / 1_000_000
         lastFixAt = SystemClock.elapsedRealtime()
+        if (isNewTrip(ends.end, l.time)) newTrip()
+        ends = ends.copy(start = if (ends.start == 0L) l.time else ends.start, end = l.time)
+        place(l)
         tracker.onFix(
             Fix(
                 now, if (l.hasSpeed()) l.speed.toDouble() else 0.0, l.latitude, l.longitude,
@@ -147,6 +171,7 @@ class DriveService : Service(), LocationListener {
             ),
         )
         Car.addDistance(tracker.lastStepM)
+        top = maxOf(top, tracker.speedKmh)
         if (tracker.speedKmh > 0) stillSince = 0 else if (stillSince == 0L) stillSince = now
         val heading = tracker.bearing
         val map = limits?.onFix(l.latitude, l.longitude, heading, tracker.speedKmh)
@@ -168,10 +193,11 @@ class DriveService : Service(), LocationListener {
             gps = true, speedKmh = tracker.speedKmh, accel = tracker.accel, altitude = tracker.altitude,
             bearing = tracker.bearing, accuracyM = l.accuracy.takeIf { l.hasAccuracy() },
             lat = l.latitude, lon = l.longitude,
-            stillMs = if (stillSince == 0L) 0 else now - stillSince, trip = tracker.trip,
+            stillMs = if (stillSince == 0L) 0 else now - stillSince, trip = tracker.trip, topKmh = top,
             roadLimit = roadLimit, camera = shownCamera, mapLimit = map?.kmh, lanes = limits?.lanes,
             bend = if (speed < 2) 0f else bendShown(ahead?.bend ?: 0f, yaw / speed), sideG = speed * yaw / 9.81f, lower = lower,
         )
+        Guide.onFix(Car.drive.value)
     }
 
     // Older Android versions crash without these overrides
@@ -181,15 +207,49 @@ class DriveService : Service(), LocationListener {
     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
 
     private fun newTrip() {
+        TripLog.add(this, tracker.trip, ends)
+        ends = TripEnds()
+        placedAt = 0
         tracker.reset()
         Car.drive.update { it.copy(trip = tracker.trip) }
-        Car.save(tracker.trip)
+        Car.save(tracker.trip, ends)
+    }
+
+    private fun newTop() {
+        top = 0.0
+        Car.drive.update { it.copy(topKmh = 0.0) }
+    }
+
+    /** Which provinces the trip leads from and to; looked up now and then, off this thread. */
+    private fun place(l: Location) {
+        val now = SystemClock.elapsedRealtime()
+        if (placedAt != 0L && now - placedAt < 60_000) return
+        placedAt = now
+        val start = ends.start
+        thread {
+            val iso = kotlinx.coroutines.runBlocking { runCatching { ProvinceArt.provinceAt(l.latitude, l.longitude) }.getOrNull() } ?: return@thread
+            handler.post { if (ends.start == start) ends = ends.copy(from = ends.from ?: iso, to = iso) }
+        }
+    }
+
+    /** Puts up the sign for the pet by itself, once per stop, when nobody has driven or touched the screen for as long as the user chose. */
+    private fun petSign(now: Long) {
+        if (stillSince == 0L) {
+            signShown = false
+            return
+        }
+        val pet = Car.config.value.pet
+        if (signShown || !petSignDue(pet, now - stillSince, now - Launch.touchedAt) || Launch.signUp || Launch.watching) return
+        signShown = true
+        Launch.petSince = stillSince
+        Diary.add("pet sign by itself")
+        Launch.page(this, Page.PET)
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         getSystemService(LocationManager::class.java).removeUpdates(this)
-        Car.save(tracker.trip)
+        Car.save(tracker.trip, ends)
         running = null
         super.onDestroy()
     }
@@ -215,6 +275,11 @@ class DriveService : Service(), LocationListener {
         }
 
         fun newTrip() = running?.newTrip()
+
+        /** The app was opened anew. */
+        fun newTop() = running?.newTop()
+
+        private const val SLEPT_MS = 60_000L
 
         /** Plays a whole warning for a camera that is not there. False while the service cannot run. */
         fun demo(): Boolean = running?.run {

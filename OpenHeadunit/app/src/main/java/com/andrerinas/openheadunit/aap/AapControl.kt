@@ -258,6 +258,10 @@ internal class AapControlMedia(
             return VideoDecoderBackendPolicy.videoAckWindow(aapTransport.isWireless, bundled)
         }
 
+        // CarHome keeps seconds of music in hand. To catch up after a hole the phone must be allowed to send them all at once:
+        // what it may not send in time it throws away.
+        if (channel == Channel.ID_AUD && aapTransport.isWireless && app.carhome.MusicReserve.on.value) return 120
+
         // Audio still benefits from a wider jitter window, especially on wireless.
         return if (aapTransport.isWireless) 30 else 16
     }
@@ -446,9 +450,9 @@ internal class AapControlService(
             }
             // Phone battery status needs no reply; CarHome's status line shows it.
             Control.ControlMsgType.MESSAGE_BATTERY_STATUS_NOTIFICATION_VALUE -> {
-                app.carhome.SignalWatch.autoBattery.value = runCatching {
-                    message.parse(Control.BatteryStatusNotification.newBuilder()).build().batteryLevel
-                }.getOrNull()?.takeIf { it in 0..100 }
+                val level = runCatching { message.parse(Control.BatteryStatusNotification.newBuilder()).build().batteryLevel }.getOrNull()
+                if (app.carhome.SignalWatch.autoBattery.value == null) AppLog.i("Phone battery: $level")
+                app.carhome.SignalWatch.autoBattery.value = level?.takeIf { it in 0..100 }
                 return 0
             }
             Control.ControlMsgType.MESSAGE_NAV_FOCUS_REQUEST_VALUE -> {
@@ -550,9 +554,11 @@ internal class AapControlService(
         if (request.status == Control.VoiceSessionNotification.VoiceSessionStatus.VOICE_STATUS_START) {
             AppLog.i("Voice Session Notification: START")
             aapTransport.isAssistantActive = true
+            app.carhome.Speech.session(true, android.os.SystemClock.elapsedRealtime())
         } else if (request.status == Control.VoiceSessionNotification.VoiceSessionStatus.VOICE_STATUS_STOP) {
             AppLog.i("Voice Session Notification: STOP")
             aapTransport.isAssistantActive = false
+            app.carhome.Speech.session(false, android.os.SystemClock.elapsedRealtime())
         }
         return 0
     }

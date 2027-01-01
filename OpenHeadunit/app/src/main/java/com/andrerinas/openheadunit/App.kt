@@ -52,6 +52,7 @@ class App : Application(), Application.ActivityLifecycleCallbacks {
                 if (it) c.startActivity(com.andrerinas.openheadunit.aap.AapProjectionActivity.intent(c).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
         }
+        CarHomeWay.watch(this)
         registerActivityLifecycleCallbacks(this)
 
         try {

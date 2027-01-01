@@ -48,6 +48,19 @@
             </intent-filter>
         </activity>
 
+        <!-- In a task of its own: half of a split screen, which a home screen may not be -->
+        <activity
+            android:name=".SplitActivity"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="app.carhome.split"
+            android:icon="@drawable/app_icon"
+            android:label="Car Home"
+            android:theme="@android:style/Theme.Material.NoActionBar"/>
+
         <service
             android:name=".DriveService"
             android:exported="false"

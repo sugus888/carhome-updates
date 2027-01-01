@@ -2,6 +2,7 @@ package app.carhome
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
@@ -112,8 +113,8 @@ private fun TurnArrow(bend: Int?, modifier: Modifier) = Canvas(modifier) {
     head(tip, bend.toFloat())
 }
 
-/** One thing the wireless connection needs. [fix] opens the place to put it right. */
-data class Check(val name: String, val state: String, val ok: Boolean, val fix: String)
+/** One thing the wireless connection needs. [fix] opens the place to put it right, of the app [of] where there is one; empty when only the phone can. */
+data class Check(val name: String, val state: String, val ok: Boolean, val fix: String, val of: String? = null)
 
 /** What the connection is doing, in the order it does it, so that nobody has to guess what to switch on. */
 @Composable
@@ -135,7 +136,9 @@ fun LinkPage(back: () -> Unit) = Column(Modifier.fillMaxSize().padding(20.dp), A
     }
     checks.forEachIndexed { i, check ->
         Row(
-            Modifier.fillMaxWidth().height(82.dp).tile(colors.card) { Launch.start(c, Intent(check.fix), "กล่องนี้ไม่มีหน้าตั้งค่านี้") }.padding(horizontal = 24.dp),
+            Modifier.fillMaxWidth().height(82.dp).tile(colors.card) {
+                if (check.fix.isNotEmpty()) Launch.start(c, if (check.of == null) Intent(check.fix) else Intent(check.fix, Uri.fromParts("package", check.of, null)), "กล่องนี้ไม่มีหน้าตั้งค่านี้")
+            }.padding(horizontal = 24.dp),
             Arrangement.spacedBy(18.dp), Alignment.CenterVertically,
         ) {
             Box(Modifier.size(46.dp).tile(if (check.ok) Color(0xFF1E8E55) else colors.danger, 23.dp), Alignment.Center) {
@@ -145,10 +148,13 @@ fun LinkPage(back: () -> Unit) = Column(Modifier.fillMaxSize().padding(20.dp), A
             T(check.state, 21, color = if (check.ok) colors.sub else colors.danger, weight = 500)
         }
     }
-    T("ระบบทำเองตามลำดับ: หามือถือที่จับคู่ไว้ทางบลูทูธ แล้วส่ง Wi-Fi ของกล่องให้มือถือ จากนั้นเปิด Android Auto", 19, color = colors.sub, maxLines = 2)
-    T("ในมือถือเปิดแค่บลูทูธกับ Wi-Fi ค้างไว้ ไม่ต้องเปิด server และครั้งแรกต้องจับคู่บลูทูธกับกล่องก่อน", 19, color = colors.sub, maxLines = 2)
+    val module by BlueModule.now.collectAsState()
+    if (module != null) T("จับคู่จากในมือถือครั้งเดียวพอ แอปนี้กับแอปที่มากับกล่องใช้บลูทูธตัวเดียวกัน จึงไม่ต้องจับคู่แยก แต่ให้เปิดใช้ทีละแอป", 19, color = colors.sub, maxLines = 2)
+    else T("ระบบทำเองตามลำดับ: หามือถือที่จับคู่ไว้ทางบลูทูธ แล้วส่ง Wi-Fi ของกล่องให้มือถือ จากนั้นเปิด Android Auto", 19, color = colors.sub, maxLines = 2)
+    T("ในมือถือเปิดแค่บลูทูธกับ Wi-Fi ค้างไว้ ไม่ต้องเปิด server ถ้าต่อบลูทูธแล้วแต่แผนที่ไม่ขึ้นใน 1 นาที ให้ปิดแล้วเปิดบลูทูธในมือถือหนึ่งครั้ง", 19, color = colors.sub, maxLines = 2)
     Spacer(Modifier.weight(1f))
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    // No room for the bar here, but the finger finds its way back all the same
+    Row(Modifier.swipePages(Tab.AUTO), Arrangement.spacedBy(12.dp)) {
         @Composable fun key(icon: Int, text: String, onClick: () -> Unit) = Row(
             Modifier.weight(1f).height(76.dp).tile(colors.card, onClick = onClick), Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
         ) {
@@ -157,7 +163,11 @@ fun LinkPage(back: () -> Unit) = Column(Modifier.fillMaxSize().padding(20.dp), A
         }
         if (state == LinkState.CONNECTED) key(R.drawable.ic_map_pin, "ไปที่แผนที่") { Launch.page(c, Page.MAP) }
         else key(R.drawable.ic_rotate, "เริ่มหาใหม่") { receiver.listen(c, again = true) }
-        key(R.drawable.ic_device_mobile, "จับคู่บลูทูธ") { Launch.start(c, Intent(Settings.ACTION_BLUETOOTH_SETTINGS), "กล่องนี้ไม่มีหน้าตั้งค่านี้") }
+        if (module == null) key(R.drawable.ic_device_mobile, "จับคู่บลูทูธ") { Launch.start(c, Intent(Settings.ACTION_BLUETOOTH_SETTINGS), "กล่องนี้ไม่มีหน้าตั้งค่านี้") }
+        else key(R.drawable.ic_x, "หยุดแอปที่มากับกล่อง") {
+            android.widget.Toast.makeText(c, "กด บังคับหยุด แล้วกลับมาหน้านี้", android.widget.Toast.LENGTH_LONG).show()
+            Launch.start(c, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", BlueModule.RIVAL, null)), "กล่องนี้ไม่มีแอปนั้น")
+        }
         key(R.drawable.ic_settings, "ตั้งค่าขั้นสูง") { receiver.settings(c) }
     }
 }

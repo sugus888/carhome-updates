@@ -92,7 +92,9 @@ class AudioTrackWrapper(
     // CSD validation restricts AAC-LC to 1024-frame access units. Queue limits describe encoded
     // input duration, not the number or size of decoded output callbacks.
     private val chunkDurationMs = SinkQueueOverflowPolicy.chunkDurationMs(1024, sampleRate)
-    private val queueCapacityChunks = SinkQueueOverflowPolicy.capacityChunks(audioQueueCapacity, chunkDurationMs)
+    private val queueCapacityChunks = SinkQueueOverflowPolicy.capacityChunks(audioQueueCapacity, chunkDurationMs,
+        if (isMediaSink && app.carhome.MusicReserve.on.value) SinkQueueOverflowPolicy.RESERVE_QUEUE_MS
+        else SinkQueueOverflowPolicy.MIN_QUEUE_MS)
     @Volatile private var droppedChunksTotal = 0L
     private var saidUnboundedBacklog = false
     private val health = AudioSinkHealthMonitor(channelName(), AudioMixer.OUTPUT_SAMPLE_RATE)

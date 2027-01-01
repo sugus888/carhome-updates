@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -105,19 +106,24 @@ private fun loadCell(file: MapFile, cy: Int, cx: Int): MapCell {
     return MapCell(lat, lon, roads, names)
 }
 
-/** The roads around the car without any connection, heading up, fading into whatever is behind. */
+/**
+ * The roads around the car without any connection, heading up, fading into whatever is behind, with the [cameras] on them.
+ * [whole] for a picture of its own, which fades nowhere. [still] is a fixed zoom for a map that a finger moves: no gliding, no arrow.
+ * The way of [guide] shines on it.
+ */
 @Composable
-fun RoadMap(drive: Drive, modifier: Modifier) {
+fun RoadMap(drive: Drive, modifier: Modifier, cameras: List<Camera> = emptyList(), whole: Boolean = false, still: Float? = null, guide: Guidance? = null) {
     val lat = drive.lat ?: return
     val lon = drive.lon ?: return
     val c = LocalContext.current
     val cy = floor((lat - MapFile.LAT0) / MapFile.CELL).toInt()
     val cx = floor((lon - MapFile.LON0) / MapFile.CELL).toInt()
-    val cells by produceState(emptyList<MapCell>(), cy, cx) {
+    val around = if (still != null && still < 0.15f) 3 else if (still != null && still < 0.3f) 2 else 1
+    val cells by produceState(emptyList<MapCell>(), cy, cx, around) {
         val old = value
         value = withContext(Dispatchers.IO) {
             val file = MapFile.open(c) ?: return@withContext emptyList()
-            (-1..1).flatMap { y -> (-1..1).map { x -> cy + y to cx + x } }.map { (y, x) ->
+            (-around..around).flatMap { y -> (-around..around).map { x -> cy + y to cx + x } }.map { (y, x) ->
                 old.find { floor((it.lat - MapFile.LAT0) / MapFile.CELL).toInt() == y && floor((it.lon - MapFile.LON0) / MapFile.CELL).toInt() == x }
                     ?: loadCell(file, y, x)
             }
@@ -132,13 +138,27 @@ fun RoadMap(drive: Drive, modifier: Modifier) {
     // Aim at where the car will be when the spring has caught up, so the arrow is not behind the car
     val lead = drive.speedKmh / 3.6 * GLIDE_LAG_S
     val way = Math.toRadians((drive.bearing ?: 0f).toDouble())
-    val x by key(from) { animateFloatAsState(east(lon) + (lead * sin(way)).toFloat(), Glide, label = "x") }
-    val y by key(from) { animateFloatAsState(south(lat) - (lead * cos(way)).toFloat(), Glide, label = "y") }
+    val glideX by key(from) { animateFloatAsState(east(lon) + (lead * sin(way)).toFloat(), Glide, label = "x") }
+    val glideY by key(from) { animateFloatAsState(south(lat) - (lead * cos(way)).toFloat(), Glide, label = "y") }
     var turn by remember { mutableFloatStateOf(drive.bearing ?: 0f) }
     LaunchedEffect(drive.bearing) { drive.bearing?.let { turn += shortTurn(turn, it) } }
     val heading by animateFloatAsState(turn, Glide, label = "heading")
     // Faster looks further ahead
-    val zoom by animateFloatAsState(if (drive.speedKmh > 80) 0.20f else if (drive.speedKmh > 45) 0.28f else 0.38f, tween(2500), label = "zoom")
+    val glideZoom by animateFloatAsState(if (drive.speedKmh > 80) 0.20f else if (drive.speedKmh > 45) 0.28f else 0.38f, tween(2500), label = "zoom")
+
+    // Only the next kilometres: a long way has thousands of points
+    val route = guide?.route
+    val piece = guide?.let { (it.at / 400).toInt() }
+    val shine = remember(route, piece, from) {
+        if (route == null || piece == null) null else Path().apply {
+            var i = route.metres.binarySearch(piece * 400.0 - 50).let { if (it >= 0) it else -it - 2 }.coerceAtLeast(0)
+            moveTo(east(route.x[i] / 1e5), south(route.y[i] / 1e5))
+            while (++i < route.x.size) {
+                lineTo(east(route.x[i] / 1e5), south(route.y[i] / 1e5))
+                if (route.metres[i] > piece * 400.0 + 4500) break
+            }
+        }
+    }
 
     val p = colors
     val night = dark
@@ -150,14 +170,18 @@ fun RoadMap(drive: Drive, modifier: Modifier) {
     val minor = if (night) Color(0xFF9AA6B5) else Color(0xFF93A0AF)
     val water = if (night) Color(0xFF2F6FB5) else Color(0xFF6FA8DC)
     val measurer = rememberTextMeasurer(48)
+    val spots = remember(cameras, cy, cx) { cameras.filter { abs(it.lat - lat) < 0.04 && abs(it.lon - lon) < 0.04 } }
     Canvas(
-        modifier.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithContent {
+        if (whole) modifier else modifier.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithContent {
             drawContent()
             drawRect(Brush.verticalGradient(0.12f to Color.Transparent, 0.32f to Color.Black, 0.86f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
             drawRect(Brush.horizontalGradient(0f to Color.Black, 0.6f to Color.Black, 0.86f to Color.Transparent), blendMode = BlendMode.DstIn)
         }.graphicsLayer(rotationX = 34f, cameraDistance = 14f, transformOrigin = TransformOrigin(0.44f, 0.7f)),
     ) {
-        val car = Offset(size.width * 0.44f, size.height * 0.66f)
+        val x = if (still == null) glideX else east(lon)
+        val y = if (still == null) glideY else south(lat)
+        val zoom = still ?: glideZoom
+        val car = if (whole) center else Offset(size.width * 0.44f, size.height * 0.66f)
         val s = zoom * density
         val reach = size.height / s
         val near = cells.filter { abs(east(it.lon) - x) < reach + 1100 && abs(south(it.lat) - y) < reach + 1100 }
@@ -176,6 +200,12 @@ fun RoadMap(drive: Drive, modifier: Modifier) {
         roads(2, main.copy(alpha = 0.85f), 6.5f)
         roads(1, main, 9f)
         roads(0, motorway, 11f)
+        if (shine != null) withTransform({ translate(car.x, car.y); rotate(-heading, Offset.Zero); scale(s, s, Offset.Zero); translate(-x, -y) }) {
+            fun line(color: Color, width: Float) = drawPath(shine, color, style = Stroke(width * density / s, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            line(p.accent.copy(alpha = 0.28f), 30f)
+            line(edge, 17f)
+            line(p.accent, 12f)
+        }
 
         val a = Math.toRadians(-heading.toDouble())
         val placed = mutableListOf<Offset>()
@@ -194,6 +224,24 @@ fun RoadMap(drive: Drive, modifier: Modifier) {
             }
         }
 
+        // The user's own in the colour of the arrow, those of the app in red; a checkpoint is a square
+        spots.forEach { spot ->
+            val dx = (east(spot.lon) - x) * s
+            val dy = (south(spot.lat) - y) * s
+            val at = car + Offset((dx * cos(a) - dy * sin(a)).toFloat(), (dx * sin(a) + dy * cos(a)).toFloat())
+            if (at.x < 0 || at.y < 0 || at.x > size.width || at.y > size.height) return@forEach
+            val color = if (spot.mine) p.accent else AlertRed
+            val r = 9 * density
+            if (spot.mobile) {
+                drawRect(Color.White, at - Offset(r + 2.5f * density, r + 2.5f * density), Size(2 * r + 5 * density, 2 * r + 5 * density))
+                drawRect(color, at - Offset(r, r), Size(2 * r, 2 * r))
+            } else {
+                drawCircle(Color.White, r + 2.5f * density, at)
+                drawCircle(color, r, at)
+            }
+        }
+
+        if (still != null) return@Canvas
         val u = density * 1.5f
         val arrow = Path().apply { moveTo(car.x, car.y - 20 * u); lineTo(car.x + 14 * u, car.y + 15 * u); lineTo(car.x, car.y + 8 * u); lineTo(car.x - 14 * u, car.y + 15 * u); close() }
         drawCircle(Brush.radialGradient(listOf(p.accent.copy(alpha = 0.45f), Color.Transparent), car, 46 * u), 46 * u, car)

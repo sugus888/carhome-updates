@@ -80,7 +80,7 @@ val Anuphan = FontFamily(
  * whatever size the car reports. Box makers set odd screen densities, so dp cannot be trusted.
  */
 @Composable
-fun CarTheme(minWidth: Int, back: Boolean = true, content: @Composable () -> Unit) {
+fun CarTheme(minWidth: Int, back: Boolean = true, steady: Boolean = false, content: @Composable () -> Unit) {
     val config by Car.config.collectAsState()
     val now = clock()
     val drive by Car.drive.collectAsState()
@@ -98,7 +98,7 @@ fun CarTheme(minWidth: Int, back: Boolean = true, content: @Composable () -> Uni
         val beside = Beside.open.collectAsState().value ?: Beside.wanted.collectAsState().value ?: Beside.nav.collectAsState().value
         val c = LocalContext.current
         var at by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-        val bars = if (beside == null) WindowInsets.systemBars else remember(beside, at) { barsAlways(c, at) }
+        val bars = if (beside == null && !steady) WindowInsets.systemBars else remember(beside, at) { barsAlways(c, at) }
         BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { at = it.boundsInWindow() }.background(if (back) colors.bg else Color.Transparent).windowInsetsPadding(bars)) {
             val scale = minOf(constraints.maxHeight / 720f, constraints.maxWidth / minWidth.toFloat())
             CompositionLocalProvider(LocalDensity provides Density(scale, 1f)) { content() }
@@ -174,7 +174,8 @@ fun Mic(modifier: Modifier, onClick: () -> Unit) =
 enum class Tab(val icon: Int, val label: String) {
     HOME(R.drawable.car_ic_home, "หน้าแรก"),
     MAP(R.drawable.ic_map_2, "แผนที่"), TRIP(R.drawable.ic_route, "ทริป"),
-    VIDEO(R.drawable.ic_brand_youtube, "YouTube"), GAUGE(R.drawable.ic_gauge, "เกจ")
+    VIDEO(R.drawable.ic_brand_youtube, "YouTube"), GAUGE(R.drawable.ic_gauge, "OBD"),
+    APPS(R.drawable.ic_layout_grid, "แอป"), AUTO(R.drawable.ic_auto, "Android Auto")
 }
 
 /** From this speed every speed display is red and its gauge flashes. */
@@ -220,21 +221,22 @@ fun SpeedRow(size: Int, modifier: Modifier, onSign: () -> Unit) = Row(modifier, 
         T("กม./ชม.", 19, color = colors.sub)
     }
     val config by Car.config.collectAsState()
-    LimitSign(limitNow(config, drive), onSign)
+    LimitSign(limitNow(config, drive), onClick = onSign)
 }
 
+/** [small] is for a tight place: no word below it. */
 @Composable
-fun LimitSign(limit: Limit?, onClick: () -> Unit) = Column(horizontalAlignment = Alignment.CenterHorizontally) {
+fun LimitSign(limit: Limit?, small: Boolean = false, onClick: () -> Unit) = Column(horizontalAlignment = Alignment.CenterHorizontally) {
     // Red only for a sign that really exists or was set by hand; grey for a guess
     val ring = if (limit == null) colors.track else if (limit.estimated) colors.sub else SignRed
     val drive by Car.drive.collectAsState()
     val over = limit != null && drive.gps && pace(drive.speedKmh, limit.kmh) == Pace.OVER
     val strong = blink(over, 400)
     Box(
-        Modifier.requiredSize(104.dp).graphicsLayer { alpha = strong }.tile(ring, 52.dp, onClick).padding(12.dp).tile(Color.White, 40.dp),
+        Modifier.requiredSize(if (small) 84.dp else 104.dp).graphicsLayer { alpha = strong }.tile(ring, 52.dp, onClick).padding(if (small) 10.dp else 12.dp).tile(Color.White, 40.dp),
         Alignment.Center,
-    ) { T(limit?.kmh?.toString() ?: "–", if ((limit?.kmh ?: 0) >= 100) 38 else 46, color = Color(0xFF111111), weight = 600) }
-    T(if (limit?.mine == true) "ตั้งเอง" else if (limit?.estimated == true) "ประมาณ" else "", 17, color = colors.sub)
+    ) { T(limit?.kmh?.toString() ?: "–", (if ((limit?.kmh ?: 0) >= 100) 38 else 46) * (if (small) 4 else 5) / 5, color = Color(0xFF111111), weight = 600) }
+    if (!small) T(if (limit?.mine == true) "ตั้งเอง" else if (limit?.estimated == true) "ประมาณ" else "", 17, color = colors.sub)
 }
 
 data class Choice(val label: String, val icon: Int?, val on: Boolean, val pick: () -> Unit)
@@ -354,8 +356,10 @@ val CameraAhead.icon get() = if (camera.mobile) R.drawable.ic_barrier_block else
 
 fun go(c: android.content.Context, tab: Tab) = when (tab) {
     Tab.HOME -> Launch.page(c, Page.HOME)
-    Tab.MAP -> Launch.page(c, Page.MAP)
+    Tab.MAP -> Launch.boxMap(c)
     Tab.VIDEO -> Launch.page(c, Page.VIDEO)
     Tab.TRIP -> Launch.page(c, Page.TRIP)
     Tab.GAUGE -> Launch.page(c, Page.GAUGE)
+    Tab.APPS -> Launch.page(c, Page.APPS)
+    Tab.AUTO -> Launch.auto(c)
 }

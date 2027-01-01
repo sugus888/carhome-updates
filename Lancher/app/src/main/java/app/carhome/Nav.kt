@@ -113,6 +113,19 @@ private fun Wide(text: String, main: Boolean, onClick: () -> Unit) = Box(
     Modifier.widthIn(max = 460.dp).fillMaxWidth().height(80.dp).tile(if (main) colors.accent else colors.card, onClick = onClick), Alignment.Center,
 ) { T(text, 25, color = if (main) colors.onAccent else colors.ink, weight = 600) }
 
+/** Nothing but the way to the split screen, which is a screen of its own; see [SplitActivity]. */
+@Composable
+fun SplitStart(wanted: () -> Boolean) {
+    val c = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+        // Another page was asked for while this screen was covered, and is only not drawn yet
+        if (!wanted()) return@repeatOnLifecycle
+        if (SplitActivity.shown) Launch.page(c, Page.HOME) else SplitActivity.shown = SplitActivity.open(c)
+    } }
+    Box(Modifier.fillMaxSize().background(colors.bg))
+}
+
 /** Names under which boxes ship their own CarPlay and Android Auto app. */
 private val LinkNames = Regex("car ?play|car ?link|car ?kit|auto ?kit|[zt]-?link|carbit|easy ?conn", RegexOption.IGNORE_CASE)
 
@@ -137,25 +150,30 @@ fun RightSheet(close: () -> Unit) {
     val now = if (config.right == RightSide.APP) remember(config.navPkg) { navApp(c) } else null
     val own = now?.takeIf { pkg -> found.none { it.first == pkg } }?.let { pkg -> pkg to (appLabel(c, pkg) ?: pkg) }
     var help by remember { mutableStateOf(false) }
+    var third by remember { mutableStateOf(false) }
     if (help) return TaskbarHelp(close)
+    if (third && now != null) return FreeWindowsHelp(now, close)
     // Android puts its row of icons under free windows on what it takes for a tablet, and no app may hide it
     val taskbar = c.applicationContext.resources.configuration.smallestScreenWidthDp >= 600
     Sheet(
         "แอปฝั่งขวา",
-        listOf(Choice("Android Auto / แผนที่เว็บ", R.drawable.ic_device_mobile, now == null) {
-            Car.edit { it.copy(right = RightSide.MAP) }
-            // The app's window goes first: the phone's map must come out on top of it
-            (c.activity() as? HomeActivity)?.let { if (Beside.nav.value != null) Beside.back(it); it.open(Page.MAP, null) }
-            Launch.page(c, Page.MAP)
-        }) + (found + listOfNotNull(own)).map { (pkg, name) ->
+        listOf(RightSide.MAP to "Android Auto, ไม่มีมือถือใช้${navApp(c)?.let { appLabel(c, it) } ?: "แอปนำทาง"}", RightSide.WEB to "Android Auto, ไม่มีมือถือใช้แผนที่เว็บ").map { (side, name) ->
+            Choice(name, R.drawable.ic_device_mobile, config.right == side) {
+                Car.edit { it.copy(right = side) }
+                // The app's window goes first: the phone's map must come out on top of it
+                (c.activity() as? HomeActivity)?.let { if (Beside.nav.value != null) Beside.back(it) }
+                Launch.page(c, Page.MAP)
+            }
+        } + (found + listOfNotNull(own)).map { (pkg, name) ->
             Choice(name, R.drawable.ic_map_pin, pkg == now) {
                 Car.choose(Slot.NAV, pkg)
                 Launch.page(c, Page.NAV)
             }
         } + Choice("แอปอื่น", R.drawable.ic_plus, false) { Launch.page(c, Page.PICK, Slot.NAV) } +
-            listOfNotNull(now?.let { pkg -> Choice("แก้แอปย่อเป็นจอเล็ก", R.drawable.ic_settings, false) { Launch.noShrinking(c, pkg) } }) +
-            listOfNotNull(if (taskbar) Choice("ซ่อนแถบไอคอนด้านล่าง", R.drawable.ic_settings, false) { help = true } else null),
-        { if (!help) close() },
+            listOfNotNull(now?.takeIf { !SplitActivity.best(c) }?.let { pkg -> Choice("แก้แอปย่อเป็นจอเล็ก", R.drawable.ic_settings, false) { Launch.noShrinking(c, pkg) } }) +
+            listOfNotNull(if (taskbar && !SplitActivity.best(c)) Choice("ซ่อนแถบไอคอนด้านล่าง", R.drawable.ic_settings, false) { help = true } else null) +
+            listOfNotNull(if (now != null && !Beside.allowed(c)) Choice("แบ่งจอ 1:2", R.drawable.ic_adjustments, false) { third = true } else null),
+        { if (!help && !third) close() },
     )
 }
 

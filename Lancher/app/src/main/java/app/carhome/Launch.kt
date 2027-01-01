@@ -5,6 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.flow.StateFlow
 
 enum class LinkState { OFF, WAITING, CONNECTING, CONNECTED }
@@ -33,6 +36,12 @@ interface PhoneReceiver {
 
     /** Waits for the phone in the background until it comes. [again] also undoes an earlier stop by the user. */
     fun listen(c: Context, again: Boolean = false)
+
+    /** Takes the phone this way from now on, or from the next connection while one is running. */
+    fun way(c: Context, way: Way)
+
+    /** Name and password of the box's hotspot by hand; empty to read them from the box. */
+    fun hotspot(name: String, password: String)
 }
 
 /** Everything that opens another app or screen. */
@@ -41,13 +50,33 @@ object Launch {
     var openMap: ((Context) -> Boolean)? = null
     var receiver: PhoneReceiver? = null
 
+    /** The same for the first page with the phone's map in it, which is that very screen with another layer on top. */
+    var openHome: ((Context) -> Boolean)? = null
+
+    /** Which of the two the Android Auto screen shows, or is to show when a phone comes. */
+    var onHome by mutableStateOf(true)
+
+    /** The phone's picture was closed while the phone stayed: the first page must not fetch it back by itself. */
+    @JvmStatic @Volatile var phoneClosed = false
+
     /** While true the page on screen comes back when the phone's map covers it; see [PetPage]. */
     @Volatile var signUp = false
+
+    /** When the user last touched any screen of this app, in elapsed realtime. */
+    @JvmStatic @Volatile var touchedAt = 0L
+
+    /** Whether a video is on show, which means that somebody sits in the car. */
+    @Volatile var watching = false
+
+    /** Since when the car stands for which the sign came up by itself. */
+    var petSince: Long? = null
 
     fun start(c: Context, intent: Intent, failed: String): Boolean = try {
         // See [Beside.back]
         if (Beside.nav.value != null) intent.addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION)
-        c.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        // From half of a split screen Android would open it in that half
+        val from = if (c.activity() is SplitActivity) c.applicationContext else c
+        from.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         true
     } catch (e: Exception) { // missing app, or a settings screen the box maker removed
         Toast.makeText(c, failed, Toast.LENGTH_LONG).show()
@@ -68,14 +97,30 @@ object Launch {
     /** Whether the map page shows an app of this box, and it is still installed. */
     fun besideApp(c: Context) = Car.config.value.right == RightSide.APP && navApp(c) != null
 
+    /** What the map page is without a phone. */
+    fun mapPage(c: Context) = if (Car.config.value.right != RightSide.WEB && navApp(c) != null) Page.NAV else Page.MAP
+
     fun page(c: Context, page: Page, slot: Slot? = null) {
         val here = c.activity()
+        if (page == Page.HOME && here !is HomeActivity && openHome?.invoke(c) == true) return
         if (page == Page.MAP) {
             if (besideApp(c)) return page(c, Page.NAV)
             if (openMap?.invoke(c) == true) return
+            if (mapPage(c) == Page.NAV) return page(c, Page.NAV)
         }
         if (here is HomeActivity) return here.open(page, slot)
         start(c, Intent(c, HomeActivity::class.java).putExtra("page", page.name).putExtra("slot", slot?.name), "เปิดหน้าไม่ได้")
+    }
+
+    /** The map of this box itself, whether a phone is there or not. */
+    fun boxMap(c: Context) = page(c, if (mapPage(c) == Page.NAV) Page.NAV else Page.BOX_MAP)
+
+    /** The phone's Android Auto beside the strip; while there is no phone, the page that tells how far the link is. */
+    fun auto(c: Context) {
+        if (receiver?.state?.value == LinkState.CONNECTED && openMap?.invoke(c) == true) return
+        // Undoes an earlier stop
+        if (receiver?.state?.value == LinkState.OFF) receiver?.listen(c, again = true)
+        page(c, Page.LINK)
     }
 
     /** To the page before, from any of this app's screens. */

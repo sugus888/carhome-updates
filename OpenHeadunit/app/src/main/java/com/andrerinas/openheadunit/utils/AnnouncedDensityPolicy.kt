@@ -46,6 +46,13 @@ object AnnouncedDensityPolicy {
     }
 
     /**
+     * [percent] of the density, as far as Google Maps still takes touches: on a canvas of 612 dp it drew everything but
+     * answered no tap or drag at all (measured with Maps 26.50 on 547x480), and on 795 dp it did.
+     */
+    fun enlarged(density: Int, percent: Int, phoneWidth: Int): Int =
+        (density * percent / 100).coerceAtMost(maxOf(density, portraitMaxDpi(phoneWidth)))
+
+    /**
      * The highest density a picker or Automatic may use: the touch cap in portrait, the HUIG floor otherwise.
      * Both read the canvas the phone lays out, so a stretched axis counts at its stretched size.
      */

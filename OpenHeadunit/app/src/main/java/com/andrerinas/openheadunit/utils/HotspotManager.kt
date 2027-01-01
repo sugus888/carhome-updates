@@ -237,6 +237,7 @@ object HotspotManager {
                 if (outcome.up) {
                     everBroughtApUp = true
                     AppLog.i(describeApUp(outcome.configured, band))
+                    com.andrerinas.openheadunit.CarHomeWay.channel = if (outcome.configured) SoftApBandPolicy.describe(band) else "the box's own choice"
                     return true
                 }
                 if (stopGeneration != startedAtGeneration) {

@@ -99,7 +99,10 @@ fun GaugeSpec.stretched(up: Boolean): GaugeSpec {
     return this
 }
 
-enum class GaugeFace(val label: String, val lit: Color, val edge: Color, val ink: Color, val small: Color, val series: Color, val hand: Color) {
+enum class GaugeFace(val label: String, val lit: Color, val edge: Color, val ink: Color, val small: Color, val series: Color, val hand: Color, val night: Boolean = false) {
+    NIGHT_WHITE("เรืองแสง ขาว", Color(0xFF0B0B0E), Color(0xFF020203), Color(0xFFF4F6FA), Color(0xFFC9CED6), Color(0xFFFFC23C), Color(0xFFFF1E1E), night = true),
+    NIGHT_RED("เรืองแสง แดง", Color(0xFF0E0707), Color(0xFF030101), Color(0xFFFF2A2E), Color(0xFFE0282B), Color(0xFFFFC23C), Color(0xFFFF1E1E), night = true),
+    NIGHT_BLUE("เรืองแสง ฟ้า", Color(0xFF070B10), Color(0xFF010203), Color(0xFF45B4FF), Color(0xFF3C9DDF), Color(0xFFFFC23C), Color(0xFFFF1E1E), night = true),
     WHITE("ขาว เข็มแดง", Color(0xFFFFFFFF), Color(0xFFCBD3E4), Color(0xFF15181F), Color(0xFF3A404C), Color(0xFF2E63C4), Color(0xFFE8301C)),
     BLACK("ดำ เข็มแดง", Color(0xFF1C2028), Color(0xFF0A0C10), Color(0xFFF2F5FA), Color(0xFFB4BCC8), Color(0xFF6F9BFF), Color(0xFFFF3B25)),
     AMBER("ดำ ตัวเลขส้ม", Color(0xFF1A1612), Color(0xFF0B0907), Color(0xFFFFA02E), Color(0xFFD98A2A), Color(0xFFFFC98A), Color(0xFFFFF3E0)),
@@ -132,6 +135,7 @@ fun number(v: Float, digits: Int) = "%.${digits}f".format(java.util.Locale.ROOT,
 /** A round gauge with its scale from the bottom round to the right, and what else there is to know in the free quarter. */
 @Composable
 fun RaceDial(spec: GaugeSpec, face: GaugeFace, value: Float?, peak: Float?, modifier: Modifier) {
+    if (face.night) return NightDial(spec, face, value, peak, modifier)
     val r = spec.reading
     val m = rememberTextMeasurer(48)
     val at = animateFloatAsState((value ?: r.min).coerceIn(r.min, spec.max), spring(dampingRatio = 1f, stiffness = 140f), label = "hand")
@@ -226,6 +230,59 @@ fun RaceDial(spec: GaugeSpec, face: GaugeFace, value: Float?, peak: Float?, modi
     }
 }
 
+/** A black dial in a silver ring where only the figures, the marks and the hand are lit, as on the gauges people fit to a race car. */
+@Composable
+private fun NightDial(spec: GaugeSpec, face: GaugeFace, value: Float?, peak: Float?, modifier: Modifier) {
+    val r = spec.reading
+    val m = rememberTextMeasurer(48)
+    val at = animateFloatAsState((value ?: r.min).coerceIn(r.min, spec.max), spring(dampingRatio = 1f, stiffness = 140f), label = "hand")
+    val high = spec.warn != null && value != null && value >= spec.warn
+    val lamp = blink(high, 350)
+    fun angle(v: Float) = START + SWEEP * (v - r.min) / (spec.max - r.min)
+
+    Box(modifier) {
+        Canvas(Modifier.fillMaxSize().graphicsLayer {}) {
+            val u = size.minDimension / 424
+            drawCircle(Brush.linearGradient(listOf(0xFFF4F2EE, 0xFFA9A6A1, 0xFFD9D6D1, 0xFF77746F).map { Color(it) }, center - Offset(150 * u, 150 * u), center + Offset(150 * u, 150 * u)), 210 * u)
+            drawCircle(Color(0xFF55524E), 192 * u)
+            drawCircle(Color(0xFF050507), 188 * u)
+            drawCircle(Brush.radialGradient(0f to face.lit, 1f to face.edge, center = center, radius = 186 * u), 186 * u)
+
+            val step = spec.step()
+            val marks = ((spec.max - r.min) / step + 0.01f).toInt()
+            spec.warn?.coerceIn(r.min, spec.max)?.let { w ->
+                drawArc(Mark, angle(w), angle(spec.max) - angle(w), false, center - Offset(182 * u, 182 * u), Size(364 * u, 364 * u), style = Stroke(5 * u))
+            }
+            for (i in 0..marks * 10) {
+                val a = angle(r.min + i * step / 10)
+                val (length, width) = if (i % 10 == 0) 24 to 5f else if (i % 5 == 0) 16 to 3.4f else 9 to 2f
+                drawLine(face.ink, spot(a, 175 * u), spot(a, (175 - length) * u), width * u)
+            }
+            val shown = if (r.per > 1) step / r.per else step
+            val digits = if (shown >= 1) 0 else if (shown >= 0.1f) 1 else 2
+            for (i in 0..marks) (r.min + i * step).let { figure(m, number(it / r.per, digits), spot(angle(it), (if (it / r.per >= 100) 115 else 122) * u), 30 * u, face.ink, 600, -0.2f) }
+
+            figure(m, "CITY TURBO", center + Offset(2 * u, -44 * u), 17 * u, face.ink, 700, -0.3f)
+            figure(m, r.face, center + Offset(78 * u, 44 * u), (if ('\n' in r.face) 20 else 23) * u, face.ink, 700, -0.2f)
+            figure(m, r.unit, center + Offset(52 * u, 124 * u), 17 * u, face.small, 600)
+        }
+        Canvas(Modifier.fillMaxSize().graphicsLayer {}) {
+            val u = size.minDimension / 424
+            if (high) drawCircle(Mark.copy(alpha = 0.95f * lamp), 200 * u, style = Stroke(18 * u))
+            if (peak != null && peak in r.min..spec.max) drawCircle(face.series, 5 * u, spot(angle(peak), 182 * u))
+            figure(m, value?.let { number(it, r.digits) } ?: "–", center + Offset(66 * u, 90 * u), 38 * u, if (high) Mark else face.ink, 700)
+            rotate(angle(at.value), center) {
+                fun hand(half: Float, color: Color) = drawPath(Path().apply {
+                    moveTo(center.x, center.y - half * u); lineTo(center.x + 158 * u, center.y - half * 0.6f * u)
+                    lineTo(center.x + 158 * u, center.y + half * 0.6f * u); lineTo(center.x, center.y + half * u); close()
+                }, color)
+                hand(10f, face.hand.copy(alpha = 0.22f))
+                hand(4.6f, face.hand)
+            }
+        }
+    }
+}
+
 /** What a gauge has to show right now, from the car or from this box. */
 private fun now(r: Reading, car: Map<Reading, Float>, drive: Drive): Float? = when (r) {
     Reading.GPS_SPEED -> drive.speedKmh.toFloat().takeIf { drive.gps }
@@ -241,7 +298,7 @@ private fun LiveDial(spec: GaugeSpec, face: GaugeFace, modifier: Modifier) {
     val drive by Car.drive.collectAsState()
     // Every answer of the car changes the map, but only this gauge's own value need draw it again
     val value by remember(spec.reading) { derivedStateOf { now(spec.reading, car, drive) } }
-    val peak by remember(spec.reading) { derivedStateOf { if (spec.reading == Reading.GPS_SPEED) drive.trip.maxKmh.toFloat() else peaks[spec.reading] } }
+    val peak by remember(spec.reading) { derivedStateOf { if (spec.reading == Reading.GPS_SPEED) drive.topKmh.toFloat() else peaks[spec.reading] } }
     RaceDial(spec, face, value, peak, modifier)
 }
 
@@ -297,7 +354,7 @@ fun GaugePage() {
                 Modifier.align(Alignment.TopEnd).padding(16.dp, 12.dp).size(124.dp, 56.dp).border(2.5.dp, Color(0xFFFF8A1F), RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp)).clickable { ask = Ask.MENU },
                 Alignment.Center,
             ) { T("ปรับเกจ", 24, color = Color(0xFFFF9A3A), weight = 600) }
-            Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
+            Row(Modifier.align(Alignment.BottomStart).padding(start = BAR_AWAY + BAR_WIDE + 50.dp, bottom = 14.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
                 for (i in 0..pages.size + 1) Box(Modifier.size(if (i == here) 26.dp else 9.dp, 9.dp).background(if (i == here) Color(0xFFFFA928) else Color(0x80FFFFFF), CircleShape))
             }
         }

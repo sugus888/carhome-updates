@@ -28,14 +28,18 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 enum class Page {
-    HOME, MAP, VIDEO, TRIP, GAUGE, APPS, SETTINGS, PICK, CAR, REST, LINK, SOUND, PET,
+    HOME, MAP, VIDEO, TRIP, GAUGE, APPS, SETTINGS, PICK, CAR, REST, LINK, SOUND, PET, CAMERAS,
 
     /** The map page with an app of this box beside the strip; see [RightSide.APP]. */
-    NAV;
+    NAV,
+
+    /** The web map of this box, also while a phone is there; [MAP] is the phone's then. */
+    BOX_MAP;
 
     val isMap get() = this == MAP || this == NAV
 }
@@ -63,6 +67,8 @@ class Trail {
         if (pages.size > 20) pages.removeFirst()
     }
 
+    val toHome get() = pages.isEmpty() || pages.last() == Page.HOME
+
     fun back(): Page = pages.removeLastOrNull() ?: Page.HOME
 }
 
@@ -74,7 +80,10 @@ class HomeActivity : ComponentActivity() {
         set(to) {
             // The map page is one page to the user, whatever stands beside the strip
             if (!(shown.isMap && to.isMap)) trail.leave(shown, to)
+            if (to == Page.NAV) SplitActivity.shown = false
             shown = to
+            Launch.onHome = to == Page.HOME
+            Launch.watching = to == Page.VIDEO
         }
     private var visible = false
     private var webUsed = false
@@ -93,22 +102,26 @@ class HomeActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         fullScreen()
+        DriveService.newTop()
         // Asked for from the phone's map: the app was open already, so no show
         if (readPage(intent)) Intro.end() else page = startPage()
         if (page != Page.HOME) Intro.end()
         setContent {
             CarTheme(1280) {
                 BackHandler {
-                    val side = when (page) { Page.MAP -> Side.MAP; Page.VIDEO -> Side.VIDEO; else -> null }
+                    val side = when (page) { Page.MAP, Page.BOX_MAP -> Side.MAP; Page.VIDEO -> Side.VIDEO; else -> null }
                     if (side == null || !web.back(side)) goBack()
                 }
                 when (page) {
-                    Page.MAP -> BesidePage(web, Side.MAP)
+                    Page.MAP, Page.BOX_MAP -> BesidePage(web, Side.MAP)
                     Page.VIDEO -> BesidePage(web, Side.VIDEO)
-                    Page.NAV -> NavPage { slot = Slot.NAV; page = Page.PICK }
+                    Page.NAV -> if (SplitActivity.best(this)) SplitStart { page == Page.NAV } else NavPage { slot = Slot.NAV; page = Page.PICK }
                     Page.LINK -> LinkPage(::goBack)
                     Page.SOUND -> SoundPage(::goBack)
-                    Page.HOME -> HomePage(web, visit, { slot = it; page = Page.PICK }) { page = it }
+                    Page.HOME -> {
+                        HomePage(web, visit, pick = { slot = it; page = Page.PICK }) { page = it }
+                        PhoneOnHome()
+                    }
                     Page.TRIP -> TripPage()
                     Page.GAUGE -> GaugePage()
                     Page.APPS -> AppsPage("แอปทั้งหมด", visit, back = ::goBack, settings = { page = Page.SETTINGS }) { Launch.app(this, it) }
@@ -124,8 +137,9 @@ class HomeActivity : ComponentActivity() {
                     }
                     Page.REST -> RestPage(::goBack)
                     // Android Auto may have come up behind the sign
-                    Page.PET -> PetPage { if (Launch.receiver?.state?.value == LinkState.CONNECTED) Launch.page(this, Page.MAP) else goBack() }
+                    Page.PET -> PetPage { if (Launch.receiver?.state?.value == LinkState.CONNECTED) Launch.page(this, if (trail.toHome && Car.config.value.phoneOnHome) Page.HOME else Page.MAP) else goBack() }
                     Page.CAR -> CarPage(::goBack)
+                    Page.CAMERAS -> CamerasPage(::goBack)
                     Page.SETTINGS -> SettingsPage(visit, ::askPermissions, ::goBack, { page = Page.CAR }) { slot = it; page = Page.PICK }
                 }
             }
@@ -147,7 +161,7 @@ class HomeActivity : ComponentActivity() {
         if (!readPage(intent)) page = Page.HOME
     }
 
-    private fun startPage() = if (Car.config.value.openMapAtStart && Launch.openMap == null) Page.MAP else Page.HOME
+    private fun startPage() = if (Car.config.value.openMapAtStart && Launch.openMap == null) Launch.mapPage(this) else Page.HOME
 
     override fun onDestroy() {
         if (webUsed) web.close()
@@ -157,7 +171,9 @@ class HomeActivity : ComponentActivity() {
     /** To the page before this one. The phone's map is a screen of its own, which [Launch.page] opens while there is a phone. */
     fun goBack() {
         val to = trail.back()
+        if (to == Page.NAV) SplitActivity.shown = false
         shown = to
+        Launch.onHome = to == Page.HOME
         if (to == Page.MAP) Launch.page(this, Page.MAP)
     }
 
@@ -175,8 +191,8 @@ class HomeActivity : ComponentActivity() {
         val wanted = Page.entries.find { it.name == i.getStringExtra("page") } ?: return false
         Slot.entries.find { it.name == i.getStringExtra("slot") }?.let { slot = it }
         // Asked for from the phone's map, which lay over this screen: there the way back leads
-        if (!visible && Launch.receiver?.state?.value == LinkState.CONNECTED) shown = Page.MAP
-        page = if (wanted == Page.MAP && Launch.besideApp(this)) Page.NAV else wanted
+        if (!visible && Launch.receiver?.state?.value == LinkState.CONNECTED) shown = if (Launch.onHome && Car.config.value.phoneOnHome) Page.HOME else Page.MAP
+        page = if (wanted == Page.MAP) Launch.mapPage(this) else wanted
         return true
     }
 
@@ -217,6 +233,11 @@ class HomeActivity : ComponentActivity() {
         if (webUsed) web.pause()
     }
 
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        Launch.touchedAt = android.os.SystemClock.elapsedRealtime()
+    }
+
     override fun onTopResumedActivityChanged(top: Boolean) {
         super.onTopResumedActivityChanged(top)
         Beside.onTop(this, top)
@@ -225,6 +246,25 @@ class HomeActivity : ComponentActivity() {
     override fun onWindowFocusChanged(focus: Boolean) {
         super.onWindowFocusChanged(focus)
         if (focus) fullScreen()
+    }
+}
+
+/** While a phone is there, the first page is the one on the Android Auto screen, which has the phone's map in it. */
+@Composable
+private fun PhoneOnHome() {
+    val c = LocalContext.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val linked = Launch.receiver?.state?.collectAsState()?.value == LinkState.CONNECTED
+    LaunchedEffect(linked) {
+        if (!linked) {
+            Launch.phoneClosed = false
+            return@LaunchedEffect
+        }
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            // At the end of a session the picture goes a moment before the link does
+            kotlinx.coroutines.delay(150)
+            if (!Launch.phoneClosed) Launch.openHome?.invoke(c)
+        }
     }
 }
 
@@ -253,7 +293,9 @@ fun Header(title: String, back: () -> Unit, extra: @Composable RowScope.() -> Un
 
 @Composable
 private fun AppsPage(title: String, visit: Int, back: () -> Unit, settings: (() -> Unit)? = null, onPick: (String) -> Unit) =
-    Column(Modifier.fillMaxSize().padding(20.dp), Arrangement.spacedBy(18.dp)) {
+    Box(Modifier.fillMaxSize()) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().padding(20.dp).padding(bottom = if (settings != null) BAR_HIGH + 6.dp else 0.dp), Arrangement.spacedBy(18.dp)) {
         val c = LocalContext.current
         val apps by produceState<List<AppInfo>>(emptyList(), visit) { value = withContext(Dispatchers.IO) { loadApps(c) } }
         Header(title, back) {
@@ -274,6 +316,10 @@ private fun AppsPage(title: String, visit: Int, back: () -> Unit, settings: (() 
             }
         }
     }
+    // Only the list of all apps is a page of its own; the others are there to choose from
+    if (settings != null) PageBar(Tab.APPS, Modifier.align(Alignment.BottomStart).padding(start = BAR_AWAY, bottom = BAR_AWAY)) { menuOpen = true }
+    if (menuOpen) MainMenu(4) { menuOpen = false }
+    }
 
 @Composable
 private fun SettingsPage(visit: Int, askPermissions: () -> Unit, back: () -> Unit, car: () -> Unit, pick: (Slot) -> Unit) {
@@ -289,10 +335,15 @@ private fun SettingsPage(visit: Int, askPermissions: () -> Unit, back: () -> Uni
     val update = Updates.state.collectAsState().value
     val sent = Report.state.collectAsState().value
     val sound by Sound.eq.collectAsState()
+    val reserve by MusicReserve.on.collectAsState()
+    val speech by Speech.volume.collectAsState()
     var plateOpen by remember { mutableStateOf(false) }
     if (plateOpen) return PlatePage { plateOpen = false }
     var keysOpen by remember { mutableStateOf(false) }
     if (keysOpen) return HomeKeysSheet(null, pick) { keysOpen = false }
+    val way by Ways.now.collectAsState()
+    var wayOpen by remember { mutableStateOf(false) }
+    if (wayOpen) return WayPage { wayOpen = false }
     var tankOpen by remember { mutableStateOf(false) }
     if (tankOpen) return Stepper(
         "ถังน้ำมันรถเราจุกี่ลิตร", config.tankLitres * 10, 100..1500, "ดูได้จากคู่มือรถ", { tankOpen = false }, whole = true,
@@ -314,6 +365,15 @@ private fun SettingsPage(visit: Int, askPermissions: () -> Unit, back: () -> Uni
             row("ข้อมูลรถของฉัน" to "City Turbo", car, "ป้ายทะเบียนรถ" to config.plate.number.ifEmpty { "แตะเพื่อใส่" }, { plateOpen = true })
             row("ปรับเสียงเพลง (EQ)" to if (sound.on) "เปิด" else "ปิด", { Launch.page(c, Page.SOUND) }, "แอปโปรดหน้าแรก" to config.keys.joinToString(" · ") { keyTitle(c, it) }, { keysOpen = true })
             row(
+                "กันเพลงสะดุด" to yes(reserve) + " (ต่อมือถือใหม่เพื่อใช้)", { MusicReserve.turn(!reserve) },
+                "เสียงผู้ช่วยและนำทาง" to "$speech%", { MusicReserve.speech(when (speech) { 100 -> 85; 85 -> 70; 70 -> 50; 50 -> 35; else -> 100 }) },
+            )
+            row(
+                "ฝากน้องขึ้นจอเอง" to if (config.pet.told) petAfterText(config.pet.afterMin) else "แตะเพื่อใส่ชื่อน้องก่อน",
+                { if (!config.pet.told) Launch.page(c, Page.PET) else Car.edit { it.copy(pet = it.pet.copy(afterMin = PetAfter[(PetAfter.indexOf(it.pet.afterMin) + 1) % PetAfter.size])) } },
+                "กล้องและด่านทั้งหมด" to "เปิดดู", { Launch.page(c, Page.CAMERAS) },
+            )
+            row(
                 "Launcher หลัก" to if (isHome) "ใช้ตัวนี้อยู่" else "แตะเพื่อตั้ง", { open(Settings.ACTION_HOME_SETTINGS) },
                 "ตำแหน่ง (GPS)" to if (location) "อนุญาตแล้ว" else "แตะเพื่ออนุญาต", askPermissions,
             )
@@ -323,6 +383,7 @@ private fun SettingsPage(visit: Int, askPermissions: () -> Unit, back: () -> Uni
             )
             row(
                 "แอป Android Auto" to (config.linkPkg?.let { appLabel(c, it) } ?: "ยังไม่ได้เลือก"), { pick(Slot.PHONE_LINK) },
+                "Android Auto ในหน้าแรก" to yes(config.phoneOnHome), { Car.edit { it.copy(phoneOnHome = !it.phoneOnHome) } },
             )
             row(
                 "เปิดแผนที่เมื่อสตาร์ต" to yes(config.openMapAtStart), { Car.edit { it.copy(openMapAtStart = !it.openMapAtStart) } },
@@ -338,8 +399,8 @@ private fun SettingsPage(visit: Int, askPermissions: () -> Unit, back: () -> Uni
             )
             row(
                 "เตือนเมื่อขับเร็วเกิน" to yes(config.speedSound), { Car.edit { it.copy(speedSound = !it.speedSound) } },
-                "ขนาดตัวหนังสือ Android Auto" to when (config.phoneSize) { 100 -> "ปกติ"; 130 -> "ใหญ่"; 160 -> "ใหญ่มาก"; else -> "${config.phoneSize}%" } + " (ต่อมือถือใหม่เพื่อใช้)",
-                { Car.edit { it.copy(phoneSize = when (it.phoneSize) { 100 -> 130; 130 -> 160; else -> 100 }) } },
+                "ขนาดตัวหนังสือ Android Auto" to (if (config.phoneSize == 100) "ปกติ" else "ใหญ่") + " (ต่อมือถือใหม่เพื่อใช้)",
+                { Car.edit { it.copy(phoneSize = if (it.phoneSize == 100) 130 else 100) } },
             )
             row(
                 "แอปคู่แถบซ้าย" to (navApp(c)?.let { appLabel(c, it) } ?: "แตะเพื่อเลือก"), { pick(Slot.NAV) },
@@ -356,6 +417,7 @@ private fun SettingsPage(visit: Int, askPermissions: () -> Unit, back: () -> Uni
                 "ทดสอบเตือนกล้อง" to "แตะเพื่อลอง", { if (DriveService.demo()) back() else askPermissions() },
                 "เชื่อมต่อมือถือ" to "ดูขั้นตอน", { Launch.page(c, Page.LINK) },
             )
+            if (Launch.receiver != null) row("วิธีต่อมือถือ" to way.way.title + if (way.trouble != null) " (ฮอตสปอตไม่สำเร็จ)" else "", { wayOpen = true })
             row(
                 "รุ่น ${Updates.version(c)}" to when (update) {
                     UpdateState.None -> "แตะเพื่อเช็กอัปเดต"

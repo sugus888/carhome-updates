@@ -45,9 +45,9 @@ private enum class Open { MENU, RIGHT, LIMIT, CAMERA, FAVOURITE, REFUSED }
 /** Height of what always stands at the bottom: the keys and the line above them. */
 private const val KEYS_HIGH = 175f
 
-/** The strip beside the map or video, drawn 560 units wide: time, speed, the car and the keys. */
+/** The strip beside the map or video, drawn 560 units wide: time, speed, the car and the keys. [tab] is the page it stands on. */
 @Composable
-fun Panel(side: Side) = BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
+fun Panel(side: Side, tab: Tab = Tab.MAP) = BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
     val c = LocalContext.current
     var dockAt by remember { mutableStateOf<Rect?>(null) }
     var app by remember { mutableStateOf("") }
@@ -80,7 +80,8 @@ fun Panel(side: Side) = BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()
     val shown by remember { derivedStateOf { speed.value.roundToInt() } }
     // The road keeps to the limit; the figures and scales have the colour of the speed itself
     val (steady, flashing) = speedTone(if (drive.gps) shown else 0)
-    val turn by Phone.turn.collectAsState()
+    val guide by Guide.now.collectAsState()
+    val turn = Phone.turn.collectAsState().value ?: guide?.turn
     val song = MediaAccess.nowPlaying()
 
     // A wide strip is a low one: there the trip makes way for the turn or the song, so that the car keeps some room
@@ -112,7 +113,8 @@ fun Panel(side: Side) = BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()
         turn?.let { TurnTop(it, !low, Modifier.align(Alignment.TopEnd).padding(top = 34.dp, end = 18.dp).size(284.dp, if (low) 92.dp else 146.dp)) }
         PanelSpeed(drive, speed, limit, steady, wide, Modifier.align(Alignment.TopEnd).padding(top = gaugeAt.dp, end = 10.dp))
 
-        Column(Modifier.align(Alignment.BottomCenter).padding(18.dp).fillMaxWidth(), Arrangement.spacedBy(9.dp)) {
+        // The rows above the bar swipe along with it: it is low here, and Android may keep the lowest edge for its own gestures
+        Column(Modifier.align(Alignment.BottomCenter).padding(18.dp).fillMaxWidth().swipePages(tab.takeIf { side != Side.VIDEO }), Arrangement.spacedBy(9.dp)) {
             TooFast(drive, limit, pace, Modifier.align(Alignment.CenterHorizontally))
             Row(Modifier.fillMaxWidth().height(60.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 @Composable fun key(icon: Int, label: String, color: Color = colors.ink, onClick: () -> Unit) =
@@ -124,7 +126,7 @@ fun Panel(side: Side) = BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()
             }
             if (!squeezed) TripFacts(drive) { Launch.page(c, Page.TRIP) }
             if (song != null) SongLine(song)
-            PageBar(Tab.MAP.takeIf { side != Side.VIDEO }, Modifier.align(Alignment.Start), again = { open = Open.RIGHT }) { open = Open.MENU }
+            PageBar(tab.takeIf { side != Side.VIDEO }, Modifier.align(Alignment.Start), wide = (PANEL_WIDTH - 36).dp, again = { open = Open.RIGHT }) { open = Open.MENU }
             if (dock) Dock(
                 { dockAt }, { asked = false }, { app = it; open = Open.FAVOURITE }, { app = it; open = Open.REFUSED },
                 Modifier.fillMaxWidth().height(DOCK_HIGH.dp).onGloballyPositioned {
@@ -315,6 +317,7 @@ internal fun CameraSheet(close: () -> Unit) {
                 android.widget.Toast.makeText(c, "ย้ายแล้ว ครั้งหน้าจะเตือนตามจุดนี้", android.widget.Toast.LENGTH_LONG).show()
             } },
             nearest?.let { Choice("ลบ${if (it.mobile) "ด่านลอย" else "กล้อง"}ใกล้สุด (${metres(lat!!, lon!!, it.lat, it.lon).toInt()} ม.)", R.drawable.ic_x, false) { Car.removeCamera(it) } },
+            Choice("ดูกล้องและด่านทั้งหมด", R.drawable.ic_map_2, false) { Launch.page(c, Page.CAMERAS) },
         ),
         close,
     )

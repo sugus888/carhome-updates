@@ -1,5 +1,10 @@
 package app.carhome
 
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.draw.drawWithCache
+import android.graphics.Bitmap
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.MainScope
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -43,6 +48,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Paint
@@ -111,9 +117,57 @@ fun shortTurn(from: Float, to: Float): Float = ((to - from) % 360 + 540) % 360 -
 
 val dark @Composable get() = colors.bg == Color.Black
 
-/** The first page, which needs no phone and no internet: map on the left, the car in its lane, the speed on the right. */
+/** The place of the phone's map on the first page, in the page's own units: this wide, and down to the keys. */
+const val PHONE_WIDE = 576
+const val PHONE_BOTTOM = 118
+
+/** Height of the phone's own row of icons at the foot of its picture. */
+private const val PHONE_ICONS = 92
+
+/**
+ * How much of the phone's map shows, 0 to 1, [right] from the right edge of its place and [up] from the lower one, both in dp.
+ * The map melts into the road early, the phone's row of icons only near the very end: they are to be read and touched.
+ * From the one to the other the edge runs in a curve, without a step.
+ */
+fun phoneShows(right: Float, up: Float): Float {
+    val t = ((up - PHONE_ICONS) / 90f).coerceIn(0f, 1f)
+    val f = right / (80 + 110 * t * t * (3 - 2 * t))
+    val side = when {
+        f >= 1 -> 1f
+        f > 0.65f -> 0.8f + (f - 0.65f) / 0.35f * 0.2f
+        f > 0.25f -> 0.2f + (f - 0.25f) / 0.4f * 0.6f
+        else -> f / 0.25f * 0.2f
+    }
+    return side * (up / 12).coerceIn(0f, 1f)
+}
+
+/** Opens the picture towards what lies beneath it, [PHONE_WIDE] from the left and from [top] down, with soft edges where the map meets the page. */
+private fun Modifier.phoneHole(top: Float) = graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithCache {
+    val high = (size.height - PHONE_BOTTOM.dp.toPx() - top.dp.toPx()).coerceAtLeast(1f)
+    // Soft as it is, a small picture of the hole will do, made once: the road above it is drawn anew with every frame
+    val w = PHONE_WIDE / 4
+    val h = (high.toDp().value / 4).toInt().coerceAtLeast(2)
+    val hole = Bitmap.createBitmap(IntArray(w * h) { i ->
+        val down = (i / w + 0.5f) * 4
+        val shows = phoneShows((w - 1 - i % w) * 4f, (h - 1 - i / w) * 4f) * if (top > 0) (down / 15).coerceIn(0f, 1f) else 1f
+        (shows * 255).roundToInt() shl 24
+    }, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()
+    val at = IntOffset(0, top.dp.toPx().roundToInt())
+    val to = IntSize(PHONE_WIDE.dp.toPx().roundToInt(), high.roundToInt())
+    onDrawWithContent {
+        drawContent()
+        drawImage(hole, dstOffset = at, dstSize = to, blendMode = BlendMode.DstOut, filterQuality = FilterQuality.Low)
+    }
+}
+
+/**
+ * The first page, which needs no phone and no internet: map on the left, the car in its lane, the speed on the right.
+ * With [phone] the phone's map shows through in the place of our own, from that far below the upper edge: 0 once the phone draws
+ * high enough. The clock goes to the right then, and the road makes room.
+ */
 @Composable
-fun HomePage(web: WebPages, visit: Int, pick: (Slot) -> Unit, onPage: (Page) -> Unit) = Box(Modifier.fillMaxSize()) {
+fun HomePage(web: WebPages?, visit: Int, phone: Float? = null, pick: (Slot) -> Unit, onPage: (Page) -> Unit) = BoxWithConstraints(Modifier.fillMaxSize()) {
+    val aside = if (phone == null) 0f else PHONE_WIDE + 130 - maxWidth.value / 2
     val c = LocalContext.current
     val drive by Car.drive.collectAsState()
     val config by Car.config.collectAsState()
@@ -128,36 +182,52 @@ fun HomePage(web: WebPages, visit: Int, pick: (Slot) -> Unit, onPage: (Page) -> 
     var limitOpen by remember { mutableStateOf(false) }
     var spotOpen by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
+    var placeOpen by remember { mutableStateOf<Goal?>(null) }
+    val guide by Guide.now.collectAsState()
     var keyOpen by remember { mutableStateOf<Int?>(null) }
     val speed = smoothSpeed(drive)
     KeepWeatherFresh(drive.gps)
 
-    Road(tone, speed, drive.accel, pace == Pace.OVER, config.plate)
-    if (config.traffic) TrafficMap(web, drive, Modifier.padding(start = 22.dp, top = 146.dp).size(404.dp, 356.dp))
-    else RoadMap(drive, Modifier.width(560.dp).height(600.dp))
+    Box(if (phone == null) Modifier.fillMaxSize() else Modifier.fillMaxSize().phoneHole(phone)) { Road(tone, speed, drive.accel, pace == Pace.OVER, config.plate, aside) }
+    if (phone != null) Unit
+    else if (config.traffic && web != null) TrafficMap(web, drive, Modifier.padding(start = 22.dp, top = 146.dp).size(404.dp, 356.dp))
+    else RoadMap(drive, Modifier.width(560.dp).height(600.dp), Car.cameras.collectAsState().value, guide = guide)
 
     val now = clock()
-    Column(Modifier.padding(38.dp, 28.dp)) {
+    val day = "วัน${Weekdays[now.dayOfWeek.value - 1]} ${now.dayOfMonth} ${Months[now.monthValue - 1]}${ProvinceNames[provinceHere()]?.let { " · $it" } ?: ""}"
+    if (phone == null) Column(Modifier.padding(38.dp, 28.dp)) {
         Big(now.hhmm(), 66, 200)
-        T("วัน${Weekdays[now.dayOfWeek.value - 1]} ${now.dayOfMonth} ${Months[now.monthValue - 1]}${ProvinceNames[provinceHere()]?.let { " · $it" } ?: ""}", 20, Modifier.padding(top = 2.dp), colors.sub)
+        T(day, 20, Modifier.padding(top = 2.dp), colors.sub)
+    } else Column(Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 28.dp), horizontalAlignment = Alignment.End) {
+        Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
+            StatusLine(Modifier)
+            Big(now.hhmm(), 46, 300)
+        }
+        T(day, 17, Modifier.offset(y = (-4).dp), colors.sub)
     }
-    Box(Modifier.padding(442.dp, 196.dp)) { LimitSign(limit) { limitOpen = true } }
-    StatusLine(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 28.dp))
-    val dial = Modifier.align(Alignment.TopEnd).padding(28.dp, 42.dp).size(400.dp, 356.dp)
+    if (phone == null) Box(Modifier.padding(start = 442.dp, top = 196.dp)) { LimitSign(limit) { limitOpen = true } }
+    if (phone == null) StatusLine(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 28.dp))
+    val dial = Modifier.align(Alignment.TopEnd).padding(top = if (phone == null) 42.dp else 84.dp, end = if (phone == null) 28.dp else 44.dp).size(400.dp, 356.dp)
     SpeedGauge(drive, speed, limit, dial, figure = middleOf(drive) != Middle.SPEED) { onPage(Page.TRIP) }
     GaugeMiddle(drive, speed, tooFastAtCamera(drive, limit), dial) { spotOpen = true }
+    // In the corner of the gauge, and above it to be touched
+    if (phone != null) Box(Modifier.align(Alignment.TopEnd).padding(top = 88.dp, end = 6.dp)) { LimitSign(limit, small = true) { limitOpen = true } }
     // Only from the top: the same padding below as well would leave no height at all
-    val turn by Phone.turn.collectAsState()
-    WeatherLine(Modifier.align(Alignment.TopEnd).padding(top = 386.dp, end = 38.dp))
+    val told by Phone.turn.collectAsState()
+    // The phone goes first: it knows the traffic
+    val turn = told ?: guide?.turn
     // Above the road, where the eyes are; while it fades out it still shows the last turn
     val lastTurn = remember { arrayOf(turn) }.also { if (turn != null) it[0] = turn }[0]
-    AnimatedVisibility(turn != null, Modifier.align(Alignment.TopCenter).padding(top = 18.dp), fadeIn(tween(300)) + scaleIn(tween(300), 0.8f), fadeOut(tween(250)) + scaleOut(tween(250), 0.8f)) {
-        lastTurn?.let { TurnTop(it, true, Modifier.size(410.dp, 140.dp), large = true) }
+    AnimatedVisibility(turn != null, if (phone == null) Modifier.align(Alignment.TopCenter).padding(top = 18.dp, end = 44.dp) else Modifier.padding(start = (PHONE_WIDE + 8).dp, top = 46.dp), fadeIn(tween(300)) + scaleIn(tween(300), 0.8f), fadeOut(tween(250)) + scaleOut(tween(250), 0.8f)) {
+        lastTurn?.let { TurnTop(it, told != null, if (phone == null) Modifier.size(410.dp, 140.dp) else Modifier.size(300.dp, 122.dp), large = phone == null) }
     }
-    Row(Modifier.align(Alignment.BottomStart).padding(18.dp, 126.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+    // With the phone's map in sight it is the one to ask, except for a drive that has begun without it
+    if (phone == null || guide != null) PlaceCards(Modifier.align(Alignment.TopEnd).padding(top = if (phone == null) 394.dp else 414.dp, end = 36.dp).size(372.dp, if (phone == null) 118.dp else 98.dp)) { placeOpen = it }
+    // The foot of the phone's picture has keys of its own
+    if (phone == null) Row(Modifier.align(Alignment.BottomStart).padding(18.dp, 126.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         Chip(R.drawable.ic_plus, "กล้อง") { spotOpen = true }
         LinkChip(Modifier) { onPage(Page.LINK) }
-        Chip(R.drawable.ic_road, "จราจร", on = config.traffic) { Car.edit { it.copy(traffic = !it.traffic) } }
+        if (web != null) Chip(R.drawable.ic_road, "จราจร", on = config.traffic) { Car.edit { it.copy(traffic = !it.traffic) } }
     }
     // Over the road, where it is seen at once; it is only there while parked
     UpdateChip(drive.speedKmh <= 0, Modifier.align(Alignment.BottomCenter).padding(bottom = 146.dp))
@@ -168,6 +238,11 @@ fun HomePage(web: WebPages, visit: Int, pick: (Slot) -> Unit, onPage: (Page) -> 
         ) {
             KeyFace(R.drawable.ic_paw, Color(0xFFB4637A))
             T("ฝากน้อง", 16, Modifier.padding(top = 4.dp))
+        } else if (phone != null) Column(
+            Modifier.width(80.dp).height(84.dp).clip(RoundedCornerShape(16.dp)).clickable { spotOpen = true }, Arrangement.Center, Alignment.CenterHorizontally,
+        ) {
+            KeyFace(R.drawable.ic_plus, colors.accent)
+            T("กล้อง", 16, Modifier.padding(top = 4.dp))
         }
         config.keys.forEachIndexed { i, key ->
             key(i, key) { HomeKeyView(key, { keyOpen = i }) { useKey(c, key, onPage) } }
@@ -185,6 +260,7 @@ fun HomePage(web: WebPages, visit: Int, pick: (Slot) -> Unit, onPage: (Page) -> 
         BackHandler { limitOpen = false }
         LimitSheet(4) { limitOpen = false }
     }
+    placeOpen?.let { PlaceSheet(it) { placeOpen = null } }
     keyOpen?.let { at ->
         BackHandler { keyOpen = null }
         HomeKeysSheet(at, pick) { keyOpen = null }
@@ -209,12 +285,13 @@ fun Big(text: String, size: Int, weight: Int, glow: Color? = null) = BasicText(
     ),
 )
 
+/** The weather, as a part of [StatusLine]. */
 @Composable
-private fun WeatherLine(modifier: Modifier) {
+fun WeatherLine(ink: Color) {
     val w = WeatherSource.now.collectAsState().value ?: return
-    Row(modifier, Arrangement.spacedBy(22.dp), Alignment.CenterVertically) {
-        if (w.tempC != null) Fact(skyIcon(w.code, dark), colors.ink, "${w.tempC.roundToInt()}°")
-        if (w.rainPct != null) Fact(R.drawable.ic_droplet, colors.accent, "${w.rainPct}%")
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (w.tempC != null) Fact(skyIcon(w.code, dark), ink, "${w.tempC.roundToInt()}°", ink)
+        if (w.rainPct != null) Fact(R.drawable.ic_droplet, colors.accent, "${w.rainPct}%", ink)
         if (w.pm25 != null) {
             val steps = if (dark) listOf(0xFF6DB8FF, 0xFF6FDC7A, 0xFFFFE03B, 0xFFFFA040, 0xFFFF6A60) else listOf(0xFF1D66AE, 0xFF2A7332, 0xFF7D6000, 0xFFA85000, 0xFFB51F28)
             Fact(R.drawable.ic_wind, colors.accent, "PM ${w.pm25.roundToInt()}", Color(steps[pmStep(w.pm25)]))
@@ -223,10 +300,10 @@ private fun WeatherLine(modifier: Modifier) {
 }
 
 @Composable
-private fun Fact(icon: Int, iconColor: Color, value: String, valueColor: Color = colors.ink) =
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, 24, iconColor)
-        T(value, 22, color = valueColor)
+private fun Fact(icon: Int, iconColor: Color, value: String, valueColor: Color) =
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, 20, iconColor)
+        T(value, 17, color = valueColor, weight = 600)
     }
 
 /** What stands in the middle of the gauge: the speed, until something ahead matters more. */
@@ -310,7 +387,7 @@ fun SpeedGauge(drive: Drive, speed: State<Float>, limit: Limit?, modifier: Modif
     val measurer = rememberTextMeasurer(16)
     val p = colors
     val line = colors.ink.copy(alpha = 0.9f)
-    val best = drive.trip.maxKmh.roundToInt().coerceAtMost(BAR_MAX)
+    val best = drive.topKmh.roundToInt().coerceAtMost(BAR_MAX)
     Canvas(modifier.tile(Color.Transparent, 40.dp, onClick)) {
         val px = density
         val at = speed.value.coerceIn(0f, BAR_MAX.toFloat())
@@ -381,9 +458,9 @@ private fun straight(side: Float, ahead: Float): Offset {
 }
 
 @Composable
-private fun BoxScope.Road(tone: Color, speed: State<Float>, accel: Double, boost: Boolean, plate: Plate) {
+private fun BoxScope.Road(tone: Color, speed: State<Float>, accel: Double, boost: Boolean, plate: Plate, aside: Float) {
     SkyAndGround()
-    CarOnRoad(tone, speed, accel, boost, ROAD_MIDDLE, 1f, plate, strip = false)
+    Box(Modifier.fillMaxSize().offset(x = aside.dp)) { CarOnRoad(tone, speed, accel, boost, ROAD_MIDDLE, 1f, plate, strip = false, calm = aside != 0f) }
     WeatherInFront(strip = false)
     // The road ends softly above the keys, which have no background of their own
     val floor = if (dark) Color(0xFF15171A) else Color(0xFFC6CED7)
@@ -421,7 +498,7 @@ fun BoxScope.Stage(tone: Color, speed: State<Float>, accel: Double, boost: Boole
  * In the [strip] the road also ends softly below the car, because there the keys follow at once.
  */
 @Composable
-private fun BoxScope.CarOnRoad(tone: Color, speed: State<Float>, accel: Double, boost: Boolean, middle: Float, zoom: Float, plate: Plate, strip: Boolean) {
+private fun BoxScope.CarOnRoad(tone: Color, speed: State<Float>, accel: Double, boost: Boolean, middle: Float, zoom: Float, plate: Plate, strip: Boolean, calm: Boolean = strip) {
     val night = dark
     val p = colors
     var gone by remember { mutableFloatStateOf(0f) }
@@ -453,7 +530,7 @@ private fun BoxScope.CarOnRoad(tone: Color, speed: State<Float>, accel: Double, 
         var last = withFrameNanos { it }
         while (true) {
             // Beside the phone's video this runs for hours: fewer pictures a second keep the box cool
-            delay(if (strip) 45 else 28)
+            delay(if (calm) 45 else 28)
             withFrameNanos {
                 gone = (gone + (it - last) / 1e9f * speed.value / 3.6f) % 12
                 ms = (ms + (it - last) / 1e6f) % 600_000
@@ -636,7 +713,7 @@ private const val PLATE_HIGH = 19f
 @Composable
 private fun Dock(visit: Int, modifier: Modifier, menu: () -> Unit) {
     Row(
-        modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.Bottom,
+        modifier.fillMaxWidth().swipePages(Tab.HOME), Arrangement.spacedBy(8.dp), Alignment.Bottom,
     ) {
         PageBar(Tab.HOME, Modifier, menu = menu)
         MusicBox(visit, Modifier.weight(1f).height(BAR_HIGH))
@@ -651,11 +728,7 @@ private fun useKey(c: Context, key: String, onPage: (Page) -> Unit) {
         HomeKey.ASSISTANT -> Launch.assistant(c)
         HomeKey.APPS -> onPage(Page.APPS)
         HomeKey.CAR -> onPage(Page.CAR)
-        HomeKey.LINK -> if (Launch.receiver?.state?.value == LinkState.CONNECTED) Launch.page(c, Page.MAP) else {
-            // Undoes an earlier stop, and the page tells how far it is
-            if (Launch.receiver?.state?.value == LinkState.OFF) Launch.receiver?.listen(c, again = true)
-            onPage(Page.LINK)
-        }
+        HomeKey.LINK -> Launch.auto(c)
         HomeKey.NAV -> {
             Car.edit { it.copy(right = RightSide.APP) }
             onPage(Page.NAV)

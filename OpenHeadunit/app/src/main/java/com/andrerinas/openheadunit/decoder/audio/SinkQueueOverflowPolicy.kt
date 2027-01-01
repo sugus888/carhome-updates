@@ -16,16 +16,19 @@ object SinkQueueOverflowPolicy {
     /** Depth the queue must reach whatever the setting says. */
     const val MIN_QUEUE_MS = 1_000L
 
+    /** With the music reserve on the phone may send as much at once as the reserve itself can hold. */
+    const val RESERVE_QUEUE_MS = 8_000L
+
     /** The wireless unacked window AapControl advertises for audio; a legal burst must fit. */
     const val UNACKED_WINDOW_CHUNKS = 30
 
     /**
      * Chunks to allow. [configuredChunks] of zero means the user asked for no limit and gets none.
      */
-    fun capacityChunks(configuredChunks: Int, chunkDurationMs: Int): Int {
+    fun capacityChunks(configuredChunks: Int, chunkDurationMs: Int, minimumMs: Long = MIN_QUEUE_MS): Int {
         if (configuredChunks <= 0) return 0
         val byTime = if (chunkDurationMs > 0) {
-            ((MIN_QUEUE_MS + chunkDurationMs - 1) / chunkDurationMs).toInt()
+            ((minimumMs + chunkDurationMs - 1) / chunkDurationMs).toInt()
         } else {
             0
         }

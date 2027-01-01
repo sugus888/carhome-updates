@@ -766,6 +766,7 @@ class AapService : Service() {
             lastAaPlaybackPositionMs = status.playbackSeconds.protoUint32ToLong() * 1000L
         }
         val isPlayingFromStatus = resolveIsPlayingFromStatus(status)
+        app.carhome.MusicReserve.playing(lastAaPlaybackIsPlaying, isPlayingFromStatus, android.os.SystemClock.elapsedRealtime())
         lastAaPlaybackIsPlaying = isPlayingFromStatus
         mediaSessionIsPlaying = isPlayingFromStatus
         lastAaPlaybackPaused = MediaSessionStatePolicy.phonePaused(
@@ -788,6 +789,7 @@ class AapService : Service() {
             app.carhome.Phone.song.value = null
             return
         }
+        app.carhome.MusicReserve.song(meta.song, android.os.SystemClock.elapsedRealtime())
         fun show() {
             if (lastAaMediaMetadata === meta) app.carhome.Phone.song.value =
                 app.carhome.Song(meta.song.trim(), meta.artist.trim(), lastAaPlaybackIsPlaying ?: true, carHomeArt?.takeIf { it.first === meta }?.second)

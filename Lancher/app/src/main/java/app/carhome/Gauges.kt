@@ -64,7 +64,7 @@ fun BoxGauges() {
         Mic(Modifier.align(Alignment.TopEnd).padding(24.dp).size(84.dp, 68.dp)) { Launch.assistant(c) }
 
         Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(24.dp, 20.dp).height(154.dp), Arrangement.spacedBy(18.dp)) {
-            Column(Modifier.width(518.dp), Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.width(BAR_WIDE), Arrangement.spacedBy(10.dp)) {
                 val camera = drive.camera
                 Row(
                     Modifier.fillMaxWidth().weight(1f).background(if (camera != null) p.accent else p.ink.copy(alpha = 0.07f), RoundedCornerShape(18.dp)),
@@ -85,7 +85,7 @@ fun BoxGauges() {
             ) {
                 Stat(R.drawable.ic_gauge, "เฉลี่ย", trip.averageKmh, "กม./ชม.", p.ink)
                 Rule()
-                Stat(R.drawable.ic_flag, "สูงสุด", trip.maxKmh, "กม./ชม.", p.near)
+                Stat(R.drawable.ic_flag, "สูงสุด", drive.topKmh, "กม./ชม.", p.near)
                 Rule()
                 Stat(R.drawable.ic_satellite, "ความสูง", drive.altitude, "ม.", p.ink)
             }

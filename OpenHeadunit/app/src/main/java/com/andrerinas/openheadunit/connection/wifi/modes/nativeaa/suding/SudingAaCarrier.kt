@@ -57,6 +57,8 @@ class SudingAaCarrier(
         private const val AT_COMMAND_GAP_MS = 150L
         private const val ATTACH_SETTLE_MS = 100L
         private const val CONTROL_REOPEN_DELAY_MS = 3_000L
+        private const val ASK_AGAIN_MS = 10_000L
+        private const val ANSWER_WITHIN_MS = 5_000L
     }
 
     @Volatile private var stopped = false
@@ -72,6 +74,22 @@ class SudingAaCarrier(
     @Volatile private var aaChannelOpen = false
     @Volatile private var dialNow = false
     @Volatile private var wakeNoteLogged = false
+
+    // CarHome: the module reports the phone's call for Android Auto once. An app that reads along can take that line away
+    private var nextAskMs = 0L
+    @Volatile private var askedOnceMs = 0L
+    private val unknownSeen = HashSet<String>()
+
+    private fun tell(change: (app.carhome.ModuleState) -> app.carhome.ModuleState) {
+        app.carhome.BlueModule.now.value = change(app.carhome.BlueModule.now.value ?: app.carhome.ModuleState())
+    }
+
+    /** An answer to a question only asked at the start: later it means that someone else asked. */
+    private fun answered() {
+        if (SystemClock.elapsedRealtime() - askedOnceMs < ANSWER_WITHIN_MS || app.carhome.BlueModule.now.value?.shared == true) return
+        AppLog.w("NativeAA: [Suding] another app is asking the module too; it may take the phone's call away")
+        tell { it.copy(shared = true) }
+    }
 
     private var attempts = 0
     private var refusedConnects = 0
@@ -145,6 +163,8 @@ class SudingAaCarrier(
                 drainStaleBytes(rfIn)
                 // Send AT#VE, AT#QI, and AT#QV as separate writes: sdsdk816 parses one command per read().
                 // Query AT#QV last so an already-open AA RFCOMM session replies to AT#QI without extra delay.
+                askedOnceMs = SystemClock.elapsedRealtime()
+                tell { it.copy(linked = false, phone = null) }
                 sendAtCommand(SudingAtLine.CMD_QUERY_LOCAL_ADDRESS)
                 sleepQuietly(AT_COMMAND_GAP_MS)
                 if (!running()) break
@@ -152,6 +172,9 @@ class SudingAaCarrier(
                 sleepQuietly(AT_COMMAND_GAP_MS)
                 if (!running()) break
                 sendAtCommand(SudingAtLine.CMD_QUERY_VERSION)
+                sleepQuietly(AT_COMMAND_GAP_MS)
+                if (!running()) break
+                sendAtCommand(SudingAtLine.CMD_QUERY_LOCAL_NAME)
 
                 val reader = BufferedReader(InputStreamReader(rfIn, Charsets.US_ASCII))
                 while (running()) {
@@ -198,10 +221,12 @@ class SudingAaCarrier(
     private fun handleControlLine(line: String) {
         when (val event = SudingAtLine.parse(line)) {
             SudingAtLine.Event.BluetoothConnected -> {
-                AppLog.d("NativeAA: [Suding] Phone Bluetooth connected (IB).")
+                if (app.carhome.BlueModule.now.value?.linked != true) AppLog.i("NativeAA: [Suding] Phone Bluetooth connected (IB).")
+                tell { it.copy(linked = true) }
             }
             SudingAtLine.Event.BluetoothDisconnected -> {
                 AppLog.i("NativeAA: [Suding] Phone Bluetooth disconnected (IA).")
+                tell { it.copy(linked = false, phone = null) }
                 aaChannelOpen = false
                 phoneAddress = null
                 phoneRawHex = null
@@ -211,24 +236,32 @@ class SudingAaCarrier(
             is SudingAtLine.Event.PhoneLinked -> {
                 phoneAddress = event.address
                 phoneRawHex = event.rawHex
-                AppLog.i("NativeAA: [Suding] Phone linked on module: ${event.address}")
+                if (app.carhome.BlueModule.now.value?.linked != true) AppLog.i("NativeAA: [Suding] Phone linked on module: ${event.address}")
+                tell { it.copy(linked = true) }
             }
             is SudingAtLine.Event.PhoneName -> {
                 phoneName = event.name
+                tell { it.copy(linked = true, phone = event.name) }
                 AppLog.d("NativeAA: [Suding] Phone name: ${event.name}")
             }
             is SudingAtLine.Event.LocalAddress -> {
                 AppLog.i("NativeAA: [Suding] Local module Bluetooth address: ${event.address}")
+                answered()
                 onLocalAddress(event.address)
             }
             is SudingAtLine.Event.LocalName -> {
                 AppLog.d("NativeAA: [Suding] Local module Bluetooth name: ${event.name}")
+                tell { it.copy(name = event.name) }
             }
             is SudingAtLine.Event.FirmwareVersion -> {
+                answered()
                 AppLog.i("NativeAA: [Suding] Module firmware version: ${event.version}")
             }
             SudingAtLine.Event.ChannelOpened -> {
                 AppLog.i("NativeAA: [Suding] Phone opened Wireless Android Auto RFCOMM channel (AA).")
+                tell { it.copy(linked = true) }
+                // An answer to our own question about a channel that is being served already
+                if (aaChannelOpen && activeSocket != null) return
                 activeSocket?.let { HctLocalSocket.close(it) }
                 aaChannelOpen = true
                 dialNow = true
@@ -245,7 +278,9 @@ class SudingAaCarrier(
             SudingAtLine.Event.SdpUuidFrame,
             SudingAtLine.Event.DataEcho -> Unit
             is SudingAtLine.Event.Other -> {
-                if (event.line.isNotEmpty()) AppLog.d("NativeAA: [Suding] [RX] ${event.line}")
+                // Each kind once: one of them may be the phone's battery
+                if (event.line.isNotEmpty() && unknownSeen.size < 60 && unknownSeen.add(SudingAtLine.forLog(event.line)))
+                    AppLog.i("NativeAA: [Suding] [RX] ${SudingAtLine.forLog(event.line)}")
             }
         }
     }
@@ -279,6 +314,13 @@ class SudingAaCarrier(
             ) {
                 SudingPolicy.Action.STOP -> break
                 SudingPolicy.Action.WAIT -> {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now >= nextAskMs && !aaChannelOpen && !isSessionConnected() && !isHandshakeInFlight() && mayServeHandshake()) {
+                        nextAskMs = now + ASK_AGAIN_MS
+                        com.andrerinas.openheadunit.connection.ConnectionStageTracker.report(
+                            com.andrerinas.openheadunit.connection.ConnectionStage.WAITING_FOR_PHONE)
+                        sendAtCommand(SudingAtLine.CMD_QUERY_INFO)
+                    }
                     delay(POLL_INTERVAL_MS)
                     continue
                 }

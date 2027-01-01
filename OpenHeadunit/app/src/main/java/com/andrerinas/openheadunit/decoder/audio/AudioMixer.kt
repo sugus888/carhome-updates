@@ -52,7 +52,9 @@ class AudioMixer(
                            onReady: () -> Unit = {},
                            createEngine: () -> TimeStretchEngine = { NativeTimeStretchEngine(matchingMode) }) {
         val buffer = AdaptivePcmBuffer(latencyMultiplier = multiplier, isMediaSink = isMediaSink,
-            nativeTimeCorrection = matchingMode != AudioTimeCorrectionMode.OHU)
+            nativeTimeCorrection = matchingMode != AudioTimeCorrectionMode.OHU,
+            deep = if (isMediaSink && matchingMode == AudioTimeCorrectionMode.OHU && app.carhome.MusicReserve.on.value)
+                app.carhome.MusicReserve.learner() else null).also { if (isMediaSink) app.carhome.MusicReserve.bank = it }
         val timeStretch = if (matchingMode == AudioTimeCorrectionMode.OHU) null else
             TimeStretchWorker(matchingMode, buffer, SystemClock::elapsedRealtime, onReady,
                 { AppLog.w("Audio time correction: $it") }, createEngine)
@@ -92,6 +94,9 @@ class AudioMixer(
         @Volatile var initialAudioRendered = false
         /** CarHome shapes the music only; spoken directions stay as they are. */
         val equalizer = if (isMediaSink) app.carhome.Equalizer() else null
+        val fade = app.carhome.MusicFade()
+        /** Directions and the assistant, as opposed to the phone's clicks and chimes. */
+        @Volatile var speech = false
     }
 
     private val channels = ConcurrentHashMap<Int, Channel>()
@@ -182,6 +187,8 @@ class AudioMixer(
             AppLog.i("Audio time correction: selected=${matchingMode.preferenceValue}, effective=ohu (non-media, AAC or unavailable native engine)")
         return Channel(sampleRate, channelCount, latencyMultiplier, isMediaSink, onOutputStopped, effectiveMode,
             { if (feedSignal.availablePermits() == 0) feedSignal.release() }).also {
+            it.speech = channel == com.andrerinas.openheadunit.aap.protocol.Channel.ID_AU1
+            if (isMediaSink) app.carhome.Ways.counter.fresh()
             channels[channel] = it
             channelSnapshot = channels.values.toTypedArray()
         }
@@ -421,7 +428,15 @@ class AudioMixer(
         if (active) {
             state.initialAudioRendered = true
             state.equalizer?.process(target, app.carhome.Sound.eq.value)
+            // One mixer for everything lowers the music by itself
+            if (state.isMediaSink) { if (!duckMediaForSpeech) state.fade.process(target, app.carhome.Speech.music(nowMs)) }
+            else {
+                if (state.speech && state.gain != 0f) app.carhome.Speech.heard(nowMs)
+                val loud = app.carhome.Speech.volume.value
+                if (loud != 100) for (i in target.indices) target[i] = (target[i] * loud / 100).toShort()
+            }
         }
+        if (state.isMediaSink) app.carhome.Ways.counter.block(nowMs, active, state.buffer.rebankEntries)
         state.timeStretch?.spaceAvailable()
         state.activeThisCycle = active
         return active

@@ -48,6 +48,12 @@ object SudingAtLine {
      */
     const val CMD_QUERY_INFO = "AT#QI\r\n"
 
+    /** Queries the name phones show for the module (`NA<name>`). */
+    const val CMD_QUERY_LOCAL_NAME = "AT#QN\r\n"
+
+    /** A line this app does not know, safe to log: callers and contacts may stand in the long ones. */
+    fun forLog(line: String): String = if (line.length <= 6) line else line.take(2) + "… (${line.length})"
+
     /** Exact byte length of the MAC preamble expected by `sdsdk816` on `/dev/socket/goc_rfcom`. */
     const val ATTACH_PREAMBLE_LENGTH = 12
 

@@ -156,6 +156,7 @@ class SoftApCredentialsProvider(
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.getIntExtra(EXTRA_WIFI_AP_STATE, -1) != WIFI_AP_STATE_DISABLED) return
             AppLog.w("SoftApCredentials: The hotspot went down — the credentials the phone was given are no longer valid.")
+            com.andrerinas.openheadunit.CarHomeWay.hotspot(up = false)
             onInvalidated?.invoke()
             apDownAtMs = System.currentTimeMillis()
             if (autoEnabled && isRunning && !AccPowerState.isOff) {
@@ -183,6 +184,7 @@ class SoftApCredentialsProvider(
             return
         }
         isRunning = true
+        com.andrerinas.openheadunit.CarHomeWay.hotspot(up = false)
         runStartedAt = System.currentTimeMillis()
         autoEnableAttempts = 0
         lastAutoEnableAtMs = 0L
@@ -281,7 +283,10 @@ class SoftApCredentialsProvider(
                     if (!SoftApAutoEnablePolicy.attemptOwed(
                             settings.autoEnableHotspot, autoEnableAttempts, autoEnabled, autoEnableInFlight)) break
                 }
-                val chosen = pickApInterface()
+                // A wired network looks like an access point from outside; the system knows better where it tells
+                val chosen = pickApInterface()?.takeIf {
+                    it.namedByUser || com.andrerinas.openheadunit.utils.SoftApStateReader.read(context) != SoftApState.NOT_ENABLED
+                }
                 val apName = chosen?.iface?.name ?: "the access point"
                 when (if (chosen == null) SoftApCredentialsAttempt.NO_AP_YET else publish(chosen)) {
                     SoftApCredentialsAttempt.PUBLISHED -> return@launch
@@ -303,6 +308,7 @@ class SoftApCredentialsProvider(
                             )
                             ConnectionIssues.raise(context, ConnectionIssue.HOTSPOT_CONFIG_UNREADABLE)
                         }
+                        com.andrerinas.openheadunit.CarHomeWay.hotspot(up = true, nameless = true)
                         onInvalidated?.invoke()
                         return@launch
                     }
@@ -328,7 +334,8 @@ class SoftApCredentialsProvider(
                             autoEnableAttempts = 0
                         }
                         if (SoftApAutoEnablePolicy.shouldAttempt(
-                                enabledInSettings = settings.autoEnableHotspot,
+                                // Without the permission a try is only wasted; it may still be given while we wait
+                                enabledInSettings = settings.autoEnableHotspot && com.andrerinas.openheadunit.utils.AppPermissions.isWriteSettingsGranted(context),
                                 attempts = autoEnableAttempts,
                                 waitedMs = waited,
                                 lastAttemptEndedAtMs = lastAutoEnableAtMs,
@@ -561,6 +568,7 @@ class SoftApCredentialsProvider(
         // concluded. Retired here rather than on the interface being found, so a device that shows
         // an interface but never yields joinable credentials keeps the record it earned.
         ConnectionIssues.clear(context, ConnectionIssue.HOTSPOT_NOT_RUNNING)
+        com.andrerinas.openheadunit.CarHomeWay.hotspot(up = true, nameless = !SoftApCredentialsPolicy.isJoinable(ssid, psk))
         if (!credentialsHandoff.publish(NativeNetworkCredentials(ssid, psk, ip, bssid))) {
             // Held rather than lost, so the connection still happens, but say so, because until
             // this line existed the log of a unit that never woke its phone was identical to the

@@ -122,6 +122,16 @@ class AnnouncedDensityPolicyTest {
     }
 
     @Test
+    fun `larger text never costs Maps its touch`() {
+        assertEquals(119, AnnouncedDensityPolicy.enlarged(110, 130, 547))
+        assertEquals(119, AnnouncedDensityPolicy.enlarged(110, 160, 547))
+        assertEquals(110, AnnouncedDensityPolicy.enlarged(110, 100, 547))
+        // What was there before is never made smaller
+        assertEquals(200, AnnouncedDensityPolicy.enlarged(200, 130, 547))
+        assertEquals(143, AnnouncedDensityPolicy.enlarged(110, 130, 1280))
+    }
+
+    @Test
     fun `portrait is clamped to the narrow layout's width`() {
         val d = decide(240, small, 480, 800)
         assertEquals(105, d.announced)

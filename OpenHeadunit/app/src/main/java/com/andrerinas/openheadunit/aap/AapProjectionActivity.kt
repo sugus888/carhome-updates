@@ -1237,7 +1237,10 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
         settings.insetLeft = app.carhome.Strip.width(this)
         settings.insetRight = 0
         setContentView(R.layout.activity_headunit)
-        app.carhome.Strip.attach(this) { commManager.send(com.andrerinas.openheadunit.aap.protocol.messages.NightModeEvent(it)) }
+        app.carhome.Strip.attach(this, { commManager.send(com.andrerinas.openheadunit.aap.protocol.messages.NightModeEvent(it)) }) {
+            rightCut = it
+            sendMargins()
+        }
 
         // This screen is not a BaseActivity, so a change of the app theme does not reach it as a
         // recreate. The own bar color of the theme is applied again right away instead.
@@ -1492,6 +1495,7 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
 
         commManager.onUpdateUiConfigReplyReceived = {
             AppLog.i("[UI_DEBUG_FIX] UpdateUiConfig reply received. AA acknowledged new margins.")
+            runOnUiThread { app.carhome.Strip.reshaped() }
         }
     }
 
@@ -2663,6 +2667,7 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
     private val commManager get() = App.provide(this).commManager
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        app.carhome.Launch.touchedAt = android.os.SystemClock.elapsedRealtime()
         // A locked unit passes no touch on: not to Android Auto, not to this screen's buttons or
         // its unlocked gestures. Re-read the lock state on each new touch in case a broadcast was
         // missed.
@@ -3058,6 +3063,22 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
         }
     }
 
+    /** Pixels at the right of the picture that CarHome's first page covers, for the phone to leave empty. */
+    private var rightCut = 0
+
+    private fun sendMargins(): Boolean {
+        if (commManager.connectionState.value !is CommManager.ConnectionState.TransportStarted) return false
+        val left = HeadUnitScreenConfig.getLeftMargin()
+        val right = HeadUnitScreenConfig.getRightMargin()
+        // From pixels of this screen to pixels of the phone's picture
+        val seen = HeadUnitScreenConfig.getNegotiatedWidth() - left - right
+        val wide = HeadUnitScreenConfig.getUsableWidth()
+        // Even, as the picture is made of pairs of pixels
+        val cut = if (wide > 0) rightCut * seen / wide / 2 * 2 else 0
+        commManager.sendUpdateUiConfigRequest(left, HeadUnitScreenConfig.getTopMargin(), right + cut, HeadUnitScreenConfig.getBottomMargin())
+        return true
+    }
+
     /**
      * Send the panel's per-side margins to a running session. False when there is no session to
      * tell, which leaves the announced margins standing so the next recalculate tries again.
@@ -3068,12 +3089,7 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
             return false
         }
         if (HeadUnitScreenConfig.marginsMatchAnnounced()) return true
-        commManager.sendUpdateUiConfigRequest(
-            HeadUnitScreenConfig.getLeftMargin(),
-            HeadUnitScreenConfig.getTopMargin(),
-            HeadUnitScreenConfig.getRightMargin(),
-            HeadUnitScreenConfig.getBottomMargin()
-        )
+        sendMargins()
         HeadUnitScreenConfig.recordAnnouncedMargins(
             HeadUnitScreenConfig.getWidthMargin(), HeadUnitScreenConfig.getHeightMargin()
         )
@@ -3325,6 +3341,7 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
     /** The end of the session leads to CarHome's first page, not to whatever lies below. */
     override fun finish() {
         val seen = isForeground && !App.isPiPActive
+        app.carhome.Launch.phoneClosed = true
         super.finish()
         if (seen) startActivity(Intent(this, app.carhome.HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }

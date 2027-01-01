@@ -40,6 +40,13 @@ class SinkQueueOverflowPolicyTest {
     }
 
     @Test
+    fun `what the phone kept back for six seconds fits while the music reserve is on`() {
+        val kept = 6_000 * 48 / 1024
+        assertTrue(SinkQueueOverflowPolicy.capacityChunks(50, 21, SinkQueueOverflowPolicy.RESERVE_QUEUE_MS) > kept)
+        assertEquals(50, SinkQueueOverflowPolicy.capacityChunks(50, 21))
+    }
+
+    @Test
     fun `no limit stays no limit`() {
         assertEquals(0, SinkQueueOverflowPolicy.capacityChunks(0, 42))
     }
